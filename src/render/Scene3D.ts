@@ -3,6 +3,7 @@ import type { FlightSession, FlightFrame } from '../sim/FlightSession';
 import { PRESETS, type PresetId } from '../sim/GliderModel';
 import { CLASSROOM_WINDOW, type StageSpec } from '../sim/Stage';
 import type { V3 } from '../sim/vec';
+import { AirViz } from './AirViz';
 import { GliderMesh } from './GliderMesh';
 import { makeDotTexture, makeFacadeTexture, makeGroundTexture, makePaperTexture, makeSkyTexture } from './Textures';
 
@@ -35,6 +36,12 @@ export class Scene3D {
   private readonly wakePts: THREE.LineSegments;
   private readonly wakePos: Float32Array;
   private readonly wakeCol: Float32Array;
+  private readonly airViz = new AirViz();
+  /** 投擲前の気流ビュー（俯瞰＋ステージ全体の風の矢印） */
+  public airView = false;
+  /** 気流ビューの俯瞰カメラ：回転（rad）と寄り（1 = 標準） */
+  public viewYaw = 0;
+  public viewZoom = 1;
   private readonly camPos = new THREE.Vector3();
   private readonly camLook = new THREE.Vector3();
   private orbit = 0;
@@ -99,6 +106,8 @@ export class Scene3D {
     );
     this.dust.frustumCulled = false;
     this.scene.add(this.dust);
+
+    this.scene.add(this.airViz.lines);
 
     // 翼端渦（後流）：自機は白、ゴーストは青のチョーク線で、時間とともに薄れる
     const wn = 900 * 2;
@@ -165,6 +174,17 @@ export class Scene3D {
     this.shadow.scale.setScalar(1 + h * 0.05);
 
     this.updateWake(session);
+    const fog = this.scene.fog as THREE.Fog;
+    fog.near = this.airView && session.phase === 'aim' ? 380 : 120;
+    fog.far = this.airView && session.phase === 'aim' ? 1100 : 700;
+    if (this.airView && session.phase === 'aim') {
+      const l = this.stage.launch;
+      this.airViz.updateField(session, [3, 10, 20], l[0] - 6, l[0] + 170, -54, 54, 9);
+    } else if (session.replayFrames && session.phase !== 'aim') {
+      this.airViz.updateNear(session);
+    } else {
+      this.airViz.hide();
+    }
     this.updateDust(session, dt);
     this.updateSmoke(session, dt);
     this.updateRings(session, dt);
@@ -189,7 +209,17 @@ export class Scene3D {
     const k = 1 - Math.exp(-dt * (s.phase === 'flight' ? 7 : 2.5));
     const target = new THREE.Vector3();
     const look = new THREE.Vector3();
-    if (s.phase === 'aim') {
+    if (s.phase === 'aim' && this.airView) {
+      // 気流ビュー：コースを斜め上から見下ろす（ドラッグで回す、ホイールで寄る）
+      const l = this.stage.launch;
+      const cx = l[0] + 60;
+      const r = 105 * this.viewZoom;
+      target.set(cx - Math.cos(this.viewYaw) * r, 48 * this.viewZoom + 6, l[2] + Math.sin(this.viewYaw) * r);
+      look.set(cx, 4, l[2]);
+      this.camPos.lerp(target, 1 - Math.exp(-dt * 6));
+      this.camLook.lerp(look, 1 - Math.exp(-dt * 6));
+      this.chaseBlend = 0;
+    } else if (s.phase === 'aim') {
       // 窓辺の肩越し視点：手元の機体と校庭が両方見える
       const l = this.stage.launch;
       target.set(l[0] - 1.25, l[1] + 0.45, l[2] - 0.35);
@@ -211,9 +241,13 @@ export class Scene3D {
         this.chaseDir.normalize();
       }
       const dir = this.chaseDir;
-      this.chaseLift += (b.pos[1] + 0.22 - this.chaseLift) * (1 - Math.exp(-dt * 6));
-      target.set(b.pos[0] - dir.x * 0.8, this.chaseLift, b.pos[2] - dir.z * 0.8);
-      look.set(b.pos[0] + dir.x * 2.0, b.pos[1] - 0.05, b.pos[2] + dir.z * 2.0);
+      // リプレイは斜め後ろから少し離れて、機体のまわりの気流の矢印が見えるように
+      const rp = !!s.replayFrames;
+      const back = rp ? 1.5 : 0.8;
+      const side = rp ? 0.75 : 0;
+      this.chaseLift += (b.pos[1] + (rp ? 0.55 : 0.22) - this.chaseLift) * (1 - Math.exp(-dt * 6));
+      target.set(b.pos[0] - dir.x * back - dir.z * side, this.chaseLift, b.pos[2] - dir.z * back + dir.x * side);
+      look.set(b.pos[0] + dir.x * (rp ? 0.1 : 2.0), b.pos[1] - (rp ? 0.1 : 0.05), b.pos[2] + dir.z * (rp ? 0.1 : 2.0));
       // 構えからの切り替え直後だけ短く寄せる
       this.chaseBlend = Math.min(1, this.chaseBlend + dt * 2.5);
       const kk = this.chaseBlend >= 1 ? 1 : k;

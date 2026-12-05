@@ -56,6 +56,13 @@
   .result .tool svg { width: 26px; height: 26px; }
   .result .tool.done { border-color: #3a9a5a; border-style: solid; }
   .result .tool.busy { opacity: 0.5; pointer-events: none; }
+  .airbtn { position: absolute; right: 12px; top: calc(56px + env(safe-area-inset-top)); width: 52px; height: 44px; border-radius: 12px; border: 2px solid var(--border-chalk); background: rgba(36,54,47,0.82); display: grid; place-items: center; cursor: pointer; padding: 0; }
+  .airbtn.sel { border-color: var(--accent-physics); background: rgba(30,60,72,0.95); box-shadow: 0 0 0 2px rgba(76,201,240,0.3); }
+  .airbtn.hidden { display: none; }
+  .airbtn svg { width: 34px; height: 30px; }
+  .airlegend { position: absolute; right: 12px; top: calc(108px + env(safe-area-inset-top)); display: none; gap: 6px; align-items: center; font: 700 11px var(--mono); color: var(--text-primary); background: rgba(27,42,36,0.7); padding: 4px 8px; border-radius: 8px; }
+  .airlegend.show { display: flex; }
+  .airlegend i { display: inline-block; width: 16px; height: 3px; border-radius: 2px; }
   .rec { position: absolute; right: 14px; top: calc(56px + env(safe-area-inset-top)); width: 14px; height: 14px; border-radius: 50%; background: var(--accent-danger); display: none; animation: blink 1s steps(2) infinite; }
   .rec.show { display: block; }
   @keyframes blink { 50% { opacity: 0.2; } }
@@ -90,6 +97,8 @@
     <button class="stg" data-stage="2" aria-label="stage 2"><b>2</b><svg viewBox="0 0 34 30"><path d="M3 25 H31" stroke="#F4F1EA" stroke-width="2"/><rect x="6" y="19" width="8" height="6" fill="#9a7b55"/><path d="M22 25 V14 M20 14 C18 10 22 8 21 4 M24 14 C26 10 22 8 24 4" stroke="#4CC9F0" stroke-width="1.6" fill="none" stroke-linecap="round"/><path d="M12 14 L22 11 L18 16 Z" fill="#F2B705"/></svg></button>
     <button class="stg" data-stage="3" aria-label="stage 3"><b>3</b><svg viewBox="0 0 34 30"><path d="M3 25 H31" stroke="#F4F1EA" stroke-width="2"/><path d="M4 25 V15 Q11 10 18 15 V25" fill="#b9c2c6"/><rect x="23" y="17" width="4" height="8" fill="#d8b48a"/><rect x="28" y="14" width="4" height="11" fill="#c9a2a0"/><path d="M14 9 L25 6 L20 11 Z" fill="#F2B705"/></svg></button>
   </div>
+  <button class="airbtn" id="airView" aria-label="air view"><svg viewBox="0 0 34 30"><path d="M4 11 C10 7 14 15 20 11 S28 7 30 9" fill="none" stroke="#F4F1EA" stroke-width="2.2" stroke-linecap="round"/><path d="M4 18 C10 14 14 22 20 18 S28 14 30 16" fill="none" stroke="#F4F1EA" stroke-width="2.2" stroke-linecap="round"/><path d="M24 27 V20 M21.5 22.5 L24 20 L26.5 22.5" fill="none" stroke="#4CC9F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <div class="airlegend" id="airLegend"><i style="background:#4CC9F0"></i>↑<i style="background:#F4F1EA"></i>→<i style="background:#E05A47"></i>↓</div>
   <div class="dock" id="dock">
     <button class="btn sel" id="pickDart" aria-label="dart">
       <svg viewBox="0 0 46 46"><path d="M40 23 L6 12 L12 23 L6 34 Z" fill="#F4F1EA" stroke="#B8C4BE" stroke-width="1.5" stroke-linejoin="round"/><path d="M40 23 L12 23" stroke="#8a8478" stroke-width="1.5"/></svg>
