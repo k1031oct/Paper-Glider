@@ -4,15 +4,49 @@ import { PRESETS, type PresetId } from '../sim/GliderModel';
 import { CLASSROOM_WINDOW, type StageSpec } from '../sim/Stage';
 import type { V3 } from '../sim/vec';
 import { AirViz } from './AirViz';
+import { cardboardBox, cardboardIncinerator, cardboardTree, cardboardVent, schoolFrontTexture } from './Cardboard';
+import { PostFx } from './PostFx';
 import { GliderMesh } from './GliderMesh';
-import { makeDotTexture, makeFacadeTexture, makeGroundTexture, makePaperTexture, makeSkyTexture } from './Textures';
+import { makeDotTexture, makeGroundTexture, makePaperTexture } from './Textures';
 
 export type GfxQuality = 'high' | 'low';
 
 const CHALK = 0xf4f1ea;
 const PHYSICS = 0x4cc9f0;
 const DUST_COUNT_HIGH = 900;
-const SHOP_COLORS = [0xd8b48a, 0xc9a2a0, 0xb8c4a2, 0xe0cfa0, 0xa9b8c9, 0xd6a77a, 0xc2b2d0, 0xd8b48a, 0xb0a090];
+/** 太陽の向き（地面から見た太陽の方向。午後、校庭の正面右手から。校舎の正面と店の正面に日が当たる） */
+const SUN_DIR = new THREE.Vector3(0.32, 0.74, 0.58).normalize();
+const SHADOW_SPAN = 34;
+
+/** 空のドーム：天頂の青 → 地平線の霞、太陽のまわりのにじみ（霧の影響は受けない） */
+function makeSkyDome(sunDir: THREE.Vector3): THREE.Mesh {
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: { uSun: { value: sunDir.clone() } },
+    vertexShader: `varying vec3 vDir; void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w; }`,
+    fragmentShader: `
+      uniform vec3 uSun; varying vec3 vDir;
+      void main() {
+        float h = clamp(vDir.y, -0.2, 1.0);
+        vec3 zenith = vec3(0.05, 0.19, 0.55);
+        vec3 horizon = vec3(0.74, 0.71, 0.62);
+        vec3 col = mix(horizon, zenith, pow(max(h, 0.0), 0.55));
+        float s = max(dot(normalize(vDir), uSun), 0.0);
+        col += vec3(1.0, 0.86, 0.62) * (pow(s, 8.0) * 0.25 + pow(s, 600.0) * 2.5);
+        if (h < 0.0) col = mix(horizon, vec3(0.25, 0.3, 0.18), clamp(-h * 4.0, 0.0, 1.0));
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  const m = new THREE.Mesh(new THREE.SphereGeometry(1200, 32, 16), mat);
+  m.renderOrder = -10;
+  m.frustumCulled = false;
+  return m;
+}
+
 const DUST_COUNT_LOW = 400;
 
 /**
@@ -37,6 +71,11 @@ export class Scene3D {
   private readonly wakePos: Float32Array;
   private readonly wakeCol: Float32Array;
   private readonly airViz = new AirViz();
+  private readonly sun: THREE.DirectionalLight;
+  private readonly sky: THREE.Mesh;
+  private readonly post: PostFx;
+  private shadowSpan = 0;
+  private time = 0;
   /** 投擲前の気流ビュー（俯瞰＋ステージ全体の風の矢印） */
   public airView = false;
   /** 気流ビューの俯瞰カメラ：回転（rad）と寄り（1 = 標準） */
@@ -52,16 +91,33 @@ export class Scene3D {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'high' ? 2 : 1.25));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 0.95;
+    // 太陽の影：PCF ＋ radius でふちをぼかした影。影の範囲は見ている場所に追従させる
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
-    const sky = makeSkyTexture();
-    this.scene.background = sky;
-    this.scene.fog = new THREE.Fog(0xe6dccb, 120, 700);
+    // 空：天頂の青 → 地平線の霞、太陽のまわりの光
+    this.sky = makeSkyDome(SUN_DIR);
+    this.scene.add(this.sky);
+    this.scene.fog = new THREE.Fog(0xd9d6cc, 160, 820);
 
-    this.scene.add(new THREE.HemisphereLight(0xf2f6ff, 0x6b5a44, 1.35));
-    const sun = new THREE.DirectionalLight(0xfff0d8, 1.6);
-    sun.position.set(-120, 160, 80);
-    this.scene.add(sun);
+    // 空の照り返しと地面の照り返し（土色）
+    this.scene.add(new THREE.HemisphereLight(0xd6e6ff, 0x8a6e4e, 0.6));
+    this.sun = new THREE.DirectionalLight(0xfff0d8, 3.1);
+    this.sun.castShadow = true;
+    const sm = quality === 'high' ? 2048 : 1024;
+    this.sun.shadow.mapSize.set(sm, sm);
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.03;
+    this.sun.shadow.radius = 3;
+    this.setShadowSpan(SHADOW_SPAN);
+    this.scene.add(this.sun, this.sun.target);
+    // 逆光側を少し持ち上げる弱い補助光（影は落とさない）
+    const fill = new THREE.DirectionalLight(0xbfd4ff, 0.35);
+    fill.position.set(80, 40, -120);
+    this.scene.add(fill);
+
+    this.post = new PostFx(this.renderer, this.scene, this.camera, quality === 'high');
 
     this.buildGround();
     this.buildObstacles();
@@ -83,11 +139,12 @@ export class Scene3D {
       m.group.visible = false;
       this.scene.add(m.group);
     }
+    for (const m of Object.values(this.gliders)) m.group.traverse((c) => { if ((c as THREE.Mesh).isMesh) c.castShadow = true; });
 
     // 影（地面に落ちる丸い影：高さが分かるように）
     this.shadow = new THREE.Mesh(
       new THREE.CircleGeometry(0.18, 20),
-      new THREE.MeshBasicMaterial({ color: 0x2a2016, transparent: true, opacity: 0.35, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0x2a2016, transparent: true, opacity: 0.2, depthWrite: false }),
     );
     this.shadow.rotation.x = -Math.PI / 2;
     this.scene.add(this.shadow);
@@ -147,6 +204,7 @@ export class Scene3D {
 
   public resize(w: number, h: number): void {
     this.renderer.setSize(w, h, false);
+    this.post.setSize(w, h, this.renderer.getPixelRatio());
     this.camera.aspect = w / h;
     this.camera.fov = w / h < 1 ? 74 : 62;
     this.camera.updateProjectionMatrix();
@@ -170,7 +228,8 @@ export class Scene3D {
     }
     this.shadow.position.set(b.pos[0], this.groundHeightAt(b.pos) + 0.02, b.pos[2]);
     const h = Math.max(0, b.pos[1] - this.groundHeightAt(b.pos));
-    (this.shadow.material as THREE.MeshBasicMaterial).opacity = 0.4 / (1 + h * 0.12);
+    // 本物の影は高いと小さくなるので、高さの手がかりとして薄い丸影も残す（高いほど広く薄く）
+    (this.shadow.material as THREE.MeshBasicMaterial).opacity = Math.min(0.22, 0.03 + h * 0.02) / (1 + h * 0.08);
     this.shadow.scale.setScalar(1 + h * 0.05);
 
     this.updateWake(session);
@@ -189,7 +248,10 @@ export class Scene3D {
     this.updateSmoke(session, dt);
     this.updateRings(session, dt);
     this.updateCamera(session, dt);
-    this.renderer.render(this.scene, this.camera);
+    this.updateSun(session);
+    this.sky.position.copy(this.camera.position);
+    this.time += dt;
+    this.post.render({ time: this.time, grade: [1.02, 1.0, 0.96], vignette: 0.28, aberration: 0, desat: 0 });
   }
 
   private groundHeightAt(p: V3): number {
@@ -264,6 +326,41 @@ export class Scene3D {
     this.camPos.y = Math.max(this.camPos.y, this.groundHeightAt([this.camPos.x, this.camPos.y, this.camPos.z]) + 0.25);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
+  }
+
+  /** 太陽：見ている場所（機体・投げる場所・俯瞰の中心）に影の範囲を合わせる */
+  private updateSun(s: FlightSession): void {
+    const f = new THREE.Vector3();
+    let span = SHADOW_SPAN;
+    if (this.airView && s.phase === 'aim') {
+      f.set(this.stage.launch[0] + 60, 0, this.stage.launch[2]);
+      span = 130;
+    } else if (s.phase === 'aim') {
+      const l = this.stage.launch;
+      f.set(l[0] + 14, Math.max(0, l[1] - 6), l[2]);
+    } else {
+      const b = s.body.pos;
+      f.set(b[0] + 6, Math.max(0, b[1] - 4), b[2]);
+    }
+    if (span !== this.shadowSpan) this.setShadowSpan(span);
+    // 影がちらつかないよう、影のテクセル単位に位置を丸める
+    const texel = (this.shadowSpan * 2) / this.sun.shadow.mapSize.x;
+    f.x = Math.round(f.x / texel) * texel;
+    f.z = Math.round(f.z / texel) * texel;
+    this.sun.target.position.copy(f);
+    this.sun.position.copy(f).addScaledVector(SUN_DIR, 160);
+  }
+
+  private setShadowSpan(span: number): void {
+    this.shadowSpan = span;
+    const c = this.sun.shadow.camera;
+    c.left = -span;
+    c.right = span;
+    c.top = span;
+    c.bottom = -span;
+    c.near = 10;
+    c.far = 420;
+    c.updateProjectionMatrix();
   }
 
   private updateWake(s: FlightSession): void {
@@ -389,70 +486,81 @@ export class Scene3D {
 
   private buildGround(): void {
     const tex = makeGroundTexture();
-    const yard = new THREE.Mesh(new THREE.PlaneGeometry(290, 200), new THREE.MeshStandardMaterial({ map: tex, roughness: 1 }));
+    const yard = new THREE.Mesh(new THREE.PlaneGeometry(400, 200), new THREE.MeshStandardMaterial({ map: tex, roughness: 1 }));
     yard.rotation.x = -Math.PI / 2;
-    yard.position.set(145, 0, 0);
+    yard.position.set(200, 0, 0);
+    yard.receiveShadow = true;
     this.scene.add(yard);
-    // 商店街の通り（アスファルト）と歩道
-    const street = new THREE.Mesh(new THREE.PlaneGeometry(190, 200), new THREE.MeshStandardMaterial({ color: 0x8f8a80, roughness: 0.95 }));
+    // 商店街の通り（アスファルト）とセンターライン
+    const street = new THREE.Mesh(new THREE.PlaneGeometry(180, 200), new THREE.MeshStandardMaterial({ color: 0x8c877d, roughness: 0.9 }));
     street.rotation.x = -Math.PI / 2;
-    street.position.set(385, 0, 0);
+    street.position.set(390, 0.015, 0);
+    street.receiveShadow = true;
     this.scene.add(street);
-    const lane = new THREE.Mesh(new THREE.PlaneGeometry(190, 0.4), new THREE.MeshBasicMaterial({ color: CHALK }));
+    const lane = new THREE.Mesh(new THREE.PlaneGeometry(180, 0.4), new THREE.MeshStandardMaterial({ color: CHALK, roughness: 0.8 }));
     lane.rotation.x = -Math.PI / 2;
-    lane.position.set(385, 0.02, 0);
+    lane.position.set(390, 0.03, 0);
+    lane.receiveShadow = true;
     this.scene.add(lane);
     const field = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshStandardMaterial({ color: 0x7d8f5a, roughness: 1 }));
     field.rotation.x = -Math.PI / 2;
     field.position.set(200, -0.05, 0);
+    field.receiveShadow = true;
     this.scene.add(field);
   }
 
-  private chalkBox(min: V3, max: V3, mat: THREE.Material): THREE.Group {
-    const g = new THREE.Group();
-    const size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
-    const geo = new THREE.BoxGeometry(size[0], size[1], size[2]);
-    const m = new THREE.Mesh(geo, mat);
-    g.add(m);
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: CHALK, transparent: true, opacity: 0.7 }));
-    g.add(edges);
-    g.position.set((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
-    return g;
-  }
-
   private buildObstacles(): void {
-    const facade = makeFacadeTexture();
+    let shopIdx = 0;
     for (const o of this.stage.obstacles) {
       if (o.kind === 'school') {
-        // 校舎：窓のある壁（投げる窓だけ開いている）＋奥の建物
-        const wallMat = new THREE.MeshStandardMaterial({ map: facade, roughness: 0.9 });
-        facade.repeat.set(10, 1);
+        // 校舎：正面の壁だけ別に作り、投げる窓をくり抜く（印刷した正面の絵を位置どおりに貼る）
         const l = CLASSROOM_WINDOW;
         const x0 = o.max[0] - 0.3;
         const x1 = o.max[0];
         const hole = { y0: l[1] - 1.4, y1: l[1] + 1.4, z0: l[2] - 1.6, z1: l[2] + 1.6 };
+        const frontMat = new THREE.MeshStandardMaterial({ map: schoolFrontTexture(o.max[2] - o.min[2], o.max[1] - o.min[1]), roughness: 0.93 });
+        const edgeMat = new THREE.MeshStandardMaterial({ color: 0x8a6239, roughness: 1 });
         const parts: [V3, V3][] = [
           [[x0, 0, o.min[2]], [x1, hole.y0, o.max[2]]],
           [[x0, hole.y1, o.min[2]], [x1, o.max[1], o.max[2]]],
           [[x0, hole.y0, o.min[2]], [x1, hole.y1, hole.z0]],
           [[x0, hole.y0, hole.z1], [x1, hole.y1, o.max[2]]],
         ];
-        for (const [a, b] of parts) this.scene.add(this.chalkBox(a, b, wallMat));
-        this.scene.add(this.chalkBox([o.min[0], 0, o.min[2]], [o.min[0] + 18, o.max[1], o.max[2]], new THREE.MeshStandardMaterial({ color: 0xcfc6b4 })));
+        for (const [a, b] of parts) {
+          const geo = new THREE.BoxGeometry(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+          // +x 面（正面）の UV を壁全体の位置に合わせる（窓の絵がずれないように）
+          const uv = geo.attributes.uv as THREE.BufferAttribute;
+          const pos = geo.attributes.position as THREE.BufferAttribute;
+          for (let i = 0; i < 4; i++) {
+            const z = pos.getZ(i) + (a[2] + b[2]) / 2;
+            const y = pos.getY(i) + (a[1] + b[1]) / 2;
+            uv.setXY(i, (o.max[2] - z) / (o.max[2] - o.min[2]), y / (o.max[1] - o.min[1]));
+          }
+          const m = new THREE.Mesh(geo, [frontMat, edgeMat, edgeMat, edgeMat, edgeMat, edgeMat]);
+          m.position.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2);
+          m.castShadow = true;
+          m.receiveShadow = true;
+          this.scene.add(m);
+        }
+        this.scene.add(cardboardBox([o.min[0], 0, o.min[2]], [o.min[0] + 18, o.max[1], o.max[2]], 'school'));
         // 教室の床と窓枠（手元の雰囲気）
-        this.scene.add(this.chalkBox([x0 - 4, hole.y0 - 0.15, -3], [x0, hole.y0, 3], new THREE.MeshStandardMaterial({ color: 0x8a6a48 })));
-        this.scene.add(this.chalkBox([x0 - 0.5, hole.y0, -1.6], [x0 + 0.05, hole.y0 + 0.08, 1.6], new THREE.MeshStandardMaterial({ color: 0xe8e2d4 })));
+        const floor = new THREE.Mesh(new THREE.BoxGeometry(4, 0.15, 6), new THREE.MeshStandardMaterial({ color: 0x9a7650, roughness: 0.8 }));
+        floor.position.set(x0 - 2, hole.y0 - 0.075, 0);
+        floor.receiveShadow = true;
+        const sill = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.08, 3.2), new THREE.MeshStandardMaterial({ color: 0xece5d6, roughness: 0.6 }));
+        sill.position.set(x0 - 0.22, hole.y0 + 0.04, 0);
+        sill.receiveShadow = true;
+        this.scene.add(floor, sill);
       } else if (o.kind === 'tree') {
-        const cx = (o.min[0] + o.max[0]) / 2;
-        const cz = (o.min[2] + o.max[2]) / 2;
-        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.5, 3, 8), new THREE.MeshStandardMaterial({ color: 0x6b4a2f }));
-        trunk.position.set(cx, 1.5, cz);
-        const crown = new THREE.Mesh(new THREE.ConeGeometry((o.max[0] - o.min[0]) / 2 + 1, o.max[1] - 2, 9), new THREE.MeshStandardMaterial({ color: 0x4f7a43, flatShading: true }));
-        crown.position.set(cx, 2 + (o.max[1] - 2) / 2, cz);
-        this.scene.add(trunk, crown);
+        this.scene.add(cardboardTree(o.min, o.max));
+      } else if (o.kind === 'gym') {
+        this.scene.add(cardboardBox(o.min, o.max, 'gym'));
+      } else if (o.kind === 'podium') {
+        this.scene.add(cardboardBox(o.min, o.max, 'podium'));
+      } else if (o.kind === 'shop') {
+        this.scene.add(cardboardBox(o.min, o.max, 'shop', shopIdx++));
       } else {
-        const color = o.kind === 'gym' ? 0xb9c2c6 : o.kind === 'podium' ? 0x9a7b55 : SHOP_COLORS[o.id.length + o.min[0] % 5 | 0] ?? 0xd8b48a;
-        this.scene.add(this.chalkBox(o.min, o.max, new THREE.MeshStandardMaterial({ color, roughness: 0.85 })));
+        this.scene.add(cardboardBox(o.min, o.max, 'plain'));
       }
     }
   }
@@ -460,18 +568,15 @@ export class Scene3D {
   private buildHeatSources(): void {
     this.stage.heatSources.forEach((s, idx) => {
       if (s.kind === 'incinerator') {
-        const body = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.6, 3, 12), new THREE.MeshStandardMaterial({ color: 0x7a6e62 }));
-        body.position.set(s.pos[0], 1.5, s.pos[2]);
-        const chimney = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.4, 4.5, 10), new THREE.MeshStandardMaterial({ color: 0x5c534a }));
-        chimney.position.set(s.pos[0], 5.2, s.pos[2]);
-        this.scene.add(body, chimney);
+        this.scene.add(cardboardIncinerator(s.pos));
       } else if (s.kind === 'asphalt') {
-        const pad = new THREE.Mesh(new THREE.CircleGeometry(s.radius * 0.9, 32), new THREE.MeshStandardMaterial({ color: 0x4b4b50, roughness: 0.6 }));
+        const pad = new THREE.Mesh(new THREE.CircleGeometry(s.radius * 0.9, 40), new THREE.MeshStandardMaterial({ color: 0x4b4b50, roughness: 0.55 }));
         pad.rotation.x = -Math.PI / 2;
-        pad.position.set(s.pos[0], 0.03, s.pos[2]);
+        pad.position.set(s.pos[0], 0.04, s.pos[2]);
+        pad.receiveShadow = true;
         this.scene.add(pad);
       } else if (s.kind === 'vent') {
-        this.scene.add(this.chalkBox([s.pos[0] - 1.5, 0, s.pos[2] - 1.5], [s.pos[0] + 1.5, 2.5, s.pos[2] + 1.5], new THREE.MeshStandardMaterial({ color: 0x9aa3a8 })));
+        this.scene.add(cardboardVent(s.pos));
       }
       for (let k = 0; k < 3; k++) {
         const ring = new THREE.Mesh(
