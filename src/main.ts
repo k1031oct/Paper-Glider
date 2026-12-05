@@ -109,7 +109,7 @@ world.addEventListener('pointerdown', (e) => {
     world.setPointerCapture(e.pointerId);
   } else if (session.phase === 'flight') {
     pitchPointer = { id: e.pointerId, up: e.clientY < window.innerHeight / 2 };
-  } else if (session.result) {
+  } else if (session.result && resultVisible) {
     retry();
   }
 });
@@ -149,7 +149,8 @@ window.addEventListener('keydown', (e) => {
     if (e.key === ' ' && !e.repeat) session.setAim(0.01, session.elevation, session.yaw);
     if (e.key === '1') pick('dart');
     if (e.key === '2') pick('glide');
-  } else if (session.result && (e.key === ' ' || e.key === 'Enter')) {
+  } else if (session.result && resultVisible && !e.repeat && (e.key === ' ' || e.key === 'Enter')) {
+    e.preventDefault();
     retry();
   }
 });
@@ -158,14 +159,25 @@ window.addEventListener('keyup', (e) => {
   if (e.key === ' ' && session.phase === 'aim' && session.release()) audio.paperFlick();
 });
 
+// ---- リザルト → 次の構えへ ----
+let resultShown = false;
+/** カードが実際に見えているか（着地直後のタップで読む前に消さない） */
+let resultVisible = false;
+let resultTimer = 0;
 function retry(): void {
+  window.clearTimeout(resultTimer);
+  resultVisible = false;
   $('result').classList.remove('show');
   session.resetAim();
 }
+$('result').addEventListener('pointerdown', (e) => e.stopPropagation());
+$('again').addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (session.result) retry();
+});
 
 // ---- 描画ループ ----
 let last = performance.now();
-let resultShown = false;
 function frame(now: number): void {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
@@ -224,7 +236,12 @@ function updateHud(): void {
       ? '<svg viewBox="0 0 18 18"><path d="M3 3 L15 15 M15 3 L3 15" stroke="#E05A47" stroke-width="3" stroke-linecap="round"/></svg>'
       : '';
     $('stamp').classList.toggle('show', best);
-    window.setTimeout(() => $('result').classList.add('show'), 700);
+    window.clearTimeout(resultTimer);
+    resultTimer = window.setTimeout(() => {
+      if (!session.result) return;
+      $('result').classList.add('show');
+      resultVisible = true;
+    }, 700);
   } else if (!session.result) {
     resultShown = false;
   }
