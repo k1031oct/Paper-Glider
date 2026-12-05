@@ -119,4 +119,32 @@ describe('投げて飛ばす一連の流れ', () => {
     const r = fly();
     expect(r.endReason).toBe('obstacle');
   });
+  it('全力で投げても直後に失速・宙返りしない（両機体）', () => {
+    for (const id of ['dart', 'glide'] as const) {
+      s.selectPreset(id);
+      s.setAim(0.95, 0.15, 0);
+      s.release();
+      let minV = Infinity;
+      let maxPitch = -Infinity;
+      for (let t = 0; t < 2.5 && !s.result; t += 1 / 60) {
+        s.update(1 / 60);
+        minV = Math.min(minV, Math.hypot(...s.body.vel));
+        maxPitch = Math.max(maxPitch, Math.asin(s.body.forward()[1]));
+      }
+      expect(minV).toBeGreaterThan(2);
+      expect(maxPitch).toBeLessThan((45 * Math.PI) / 180);
+      s.resetAim();
+    }
+  });
+  it('強く投げたほうが遠くへ飛ぶ（DART）', () => {
+    const dist = (c: number): number => {
+      s.selectPreset('dart');
+      s.setAim(c, 0.15, 0);
+      s.release();
+      const d = fly().distance;
+      s.resetAim();
+      return d;
+    };
+    expect(dist(0.95)).toBeGreaterThanOrEqual(dist(0.3) - 1);
+  });
 });
