@@ -61,7 +61,7 @@ export class AirField {
   public viscosity = 0.6;
   public projectionIterations = 8;
 
-  constructor(public readonly stage: StageSpec, opts: AirFieldOptions = DEFAULT_AIR_OPTIONS) {
+  constructor(public readonly stage: StageSpec, opts: AirFieldOptions = { ...DEFAULT_AIR_OPTIONS, center: stage.airCenter }) {
     this.grid = new SpacePacketGrid(opts.nx, opts.ny, opts.nz, opts.cellSize, opts.center);
     const n = this.grid.count;
     this.solid = new Uint8Array(n);
@@ -120,7 +120,7 @@ export class AirField {
       this.simTime += h;
 
       // 1. 熱源 → U_vib 注入（MediumFluxSolver の hot_air と同じ「熱」経路。密度は触らない）
-      for (const s of this.stage.heatSources) this.injectHeat(s.pos, s.radius, s.power * h);
+      for (const s of this.stage.heatSources) this.injectHeat(s.pos, s.radius, s.power * this.stage.heatScale * h);
 
       // 2. 周囲温度への冷却
       const amb = AIR.ambientHeat;

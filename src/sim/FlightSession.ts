@@ -2,7 +2,9 @@ import { AirField } from './AirField';
 import { GliderBody } from './GliderBody';
 import { PRESETS, type PresetId } from './GliderModel';
 import type { StageSpec } from './Stage';
-import { add, qFromYawPitch, qRotate, scale, sub, type Quat, type V3 } from './vec';
+import { framesAt } from './Frames';
+import { WakeField } from './WakeField';
+import { add, dot, qFromYawPitch, qRotate, scale, sub, type Quat, type V3 } from './vec';
 
 export type Phase = 'aim' | 'flight' | 'landed';
 
@@ -33,9 +35,23 @@ const PULSE_TIME = 0.06;
 const ELEVATOR_RANGE = (12 * Math.PI) / 180;
 const ELEVATOR_RATE = (90 * Math.PI) / 180;
 const MAX_FLIGHT_TIME = 150;
+/** 後流（翼端渦）を出す・測る間隔 */
+const WAKE_DT = 1 / 60;
+const GHOST_WEIGHT_N = 0.004 * 9.8;
 
 export class FlightSession {
   public readonly air: AirField;
+  /** 翼端渦（自機とゴーストが出す細かい空気の乱れ） */
+  public readonly wake = new WakeField();
+  /** 再生中のゴーストの軌跡（あれば後流を出す） */
+  public ghostFrames: readonly FlightFrame[] | null = null;
+  /** 直近の後流の速度（左翼・中心・右翼、世界座標） */
+  public readonly wakeAt: [V3, V3, V3] = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  private wakeAcc = 0;
+  /** リプレイ再生中の軌跡（物理を回さず、記録どおりに動かす） */
+  public replayFrames: readonly FlightFrame[] | null = null;
+  public replaySpeed = 1;
+  private replayStats: Omit<FlightResult, 'frames' | 'presetId' | 'endReason'> | null = null;
   public phase: Phase = 'aim';
   public presetId: PresetId = 'dart';
   public body: GliderBody;
@@ -78,12 +94,13 @@ export class FlightSession {
   }
 
   public selectPreset(id: PresetId): void {
-    if (this.phase === 'flight') return;
+    if (this.phase === 'flight' && !this.replayFrames) return;
     this.presetId = id;
     this.resetAim();
   }
 
   public resetAim(): void {
+    this.stopReplay();
     this.phase = 'aim';
     this.body = new GliderBody(PRESETS[this.presetId]);
     this.body.frozen = true;
@@ -98,6 +115,9 @@ export class FlightSession {
     this.thermalCombo = 0;
     this.landedTimer = 0;
     this.pitchInput = 0;
+    this.wake.clear();
+    this.wakeAcc = 0;
+    for (const w of this.wakeAt) w.fill(0);
     this.holdPose();
   }
 
@@ -154,6 +174,10 @@ export class FlightSession {
       this.air.step(AIR_TICK);
     }
     if (this.phase === 'aim') return;
+    if (this.replayFrames) {
+      this.updateReplay(dt);
+      return;
+    }
 
     const b = this.body;
     if (this.phase === 'flight') {
@@ -163,8 +187,24 @@ export class FlightSession {
       b.elevator += Math.max(-step, Math.min(step, target - b.elevator));
     }
 
+    if (this.phase === 'flight') this.updateWake(dt);
+    else this.wake.step(dt, (p, out) => this.air.sample(p, out));
+
     this.physAcc += dt;
-    const sampler = (p: V3, out: V3): V3 => this.air.sample(p, out);
+    const spanW = qRotate(b.quat, [0, 0, 1]);
+    const half = b.model.span / 2;
+    const [wl, wc, wr] = this.wakeAt;
+    const sampler = (p: V3, out: V3): V3 => {
+      this.air.sample(p, out);
+      // 後流は翼幅方向の 3 点で測った値を線形にならす（左右で違えば機体が傾く）
+      const s = Math.max(-1, Math.min(1, ((p[0] - b.pos[0]) * spanW[0] + (p[1] - b.pos[1]) * spanW[1] + (p[2] - b.pos[2]) * spanW[2]) / half));
+      const a = s < 0 ? wl : wr;
+      const k = Math.abs(s);
+      out[0] += wc[0] + (a[0] - wc[0]) * k;
+      out[1] += wc[1] + (a[1] - wc[1]) * k;
+      out[2] += wc[2] + (a[2] - wc[2]) * k;
+      return out;
+    };
     while (this.physAcc >= PHYSICS_DT) {
       this.physAcc -= PHYSICS_DT;
       if (this.phase === 'flight') {
@@ -187,6 +227,96 @@ export class FlightSession {
     } else if (this.phase === 'landed' && !this.result) {
       this.landedTimer += dt;
       if (this.landedTimer > 0.6 || Math.hypot(...b.vel) < 0.05) this.finishResult();
+    }
+  }
+
+  /** 記録した軌跡を再生する（リプレイURL・GIF 用）。終わると結果カード用の result が入る */
+  public startReplay(presetId: PresetId, frames: readonly FlightFrame[], stats: Omit<FlightResult, 'frames' | 'presetId' | 'endReason'>, speed = 1): void {
+    if (frames.length < 2) return;
+    this.selectPreset(presetId);
+    this.replayFrames = frames;
+    this.replayStats = stats;
+    this.replaySpeed = speed;
+    this.phase = 'flight';
+    this.flightTime = 0;
+    this.applyReplayFrame(0);
+  }
+
+  public stopReplay(): void {
+    this.replayFrames = null;
+    this.replayStats = null;
+    this.replaySpeed = 1;
+  }
+
+  private applyReplayFrame(_dt: number): void {
+    const fr = this.replayFrames;
+    if (!fr) return;
+    const b = this.body;
+    const f = framesAt(fr, this.flightTime);
+    if (!f) return;
+    const prev = framesAt(fr, Math.max(0, this.flightTime - 0.05));
+    if (prev && this.flightTime > 0.05) b.vel = scale(sub(f.pos, prev.pos), 1 / 0.05);
+    b.pos = [...f.pos];
+    b.quat = [...f.quat];
+    b.elevator = f.elevator;
+    b.frozen = true;
+    b.lastAeroForce = scale(qRotate(b.quat, [0, 1, 0]), b.model.mass * 9.8);
+    this.maxAltitude = Math.max(this.maxAltitude, b.pos[1]);
+  }
+
+  private updateReplay(dt: number): void {
+    const fr = this.replayFrames!;
+    const last = fr[fr.length - 1];
+    if (this.phase === 'flight') {
+      this.flightTime = Math.min(last.t, this.flightTime + dt * this.replaySpeed);
+      this.applyReplayFrame(dt * this.replaySpeed);
+      this.updateWake(dt * this.replaySpeed);
+      if (this.flightTime >= last.t) {
+        this.phase = 'landed';
+        this.body.vel = [0, 0, 0];
+        const st = this.replayStats!;
+        this.thermalCombo = st.thermalCombo;
+        this.result = { ...st, endReason: 'ground', presetId: this.presetId, frames: fr };
+      }
+    }
+  }
+
+  /** 後流：自機とゴーストの翼端渦を出し、流し、機体の 3 点での速度を測る */
+  private updateWake(dt: number): void {
+    const b = this.body;
+    const air = (p: V3, out: V3): V3 => this.air.sample(p, out);
+    this.wakeAcc += dt;
+    if (this.wakeAcc >= WAKE_DT) {
+      const edt = this.wakeAcc;
+      this.wakeAcc = 0;
+      const half = b.model.span / 2;
+      // 自機：揚力 = 空力のうち対気速度に垂直な成分
+      const u = this.air.sample(b.pos, [0, 0, 0]);
+      const vRel = sub(b.vel, u);
+      const V = Math.hypot(...vRel);
+      if (V > 0.5) {
+        const f = b.lastAeroForce;
+        const lift = sub(f, scale(vRel, dot(f, vRel) / (V * V)));
+        this.wake.emit(b.pos, vRel, lift, qRotate(b.quat, [0, 0, 1]), half, 0, edt);
+      }
+      // ゴースト：記録した軌跡から速度を出し、揚力 ≒ 重さを機体の上向きに
+      if (this.ghostFrames) {
+        const g0 = framesAt(this.ghostFrames, this.flightTime - edt);
+        const g1 = framesAt(this.ghostFrames, this.flightTime);
+        const last = this.ghostFrames[this.ghostFrames.length - 1];
+        if (g0 && g1 && this.flightTime < last.t) {
+          const gv = scale(sub(g1.pos, g0.pos), 1 / edt);
+          const up = qRotate(g1.quat, [0, 1, 0]);
+          this.wake.emit(g1.pos, gv, scale(up, GHOST_WEIGHT_N), qRotate(g1.quat, [0, 0, 1]), half, 1, edt);
+        }
+      }
+      this.wake.step(edt, air);
+      const spanW = qRotate(b.quat, [0, 0, 1]);
+      const pts: V3[] = [add(b.pos, scale(spanW, -half * 0.6)), b.pos, add(b.pos, scale(spanW, half * 0.6))];
+      for (let i = 0; i < 3; i++) {
+        this.wakeAt[i].fill(0);
+        this.wake.addVelocity(pts[i], this.wakeAt[i], 0);
+      }
     }
   }
 

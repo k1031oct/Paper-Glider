@@ -1,18 +1,31 @@
 import { Scene3D, type GfxQuality } from './render/Scene3D';
 import { FlightSession } from './sim/FlightSession';
 import type { PresetId } from './sim/GliderModel';
-import { STAGE_SCHOOLYARD } from './sim/Stage';
+import { STAGES, type StageSpec } from './sim/Stage';
 import { ghostFrameAt, loadGhost, saveIfBest, type GhostRecord } from './ui/GhostStore';
 import { WindAudio } from './ui/WindAudio';
+import { GifEncoder } from './ui/GifEncoder';
+import { decodeReplay, encodeReplay, replayUrl, type ReplayData } from './ui/ReplayCodec';
+import type { FlightResult } from './sim/FlightSession';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
-const stage = STAGE_SCHOOLYARD;
 const params = new URLSearchParams(location.search);
+const stageParam = Number(params.get('stage') ?? '1');
+let stage: StageSpec = STAGES.find((st) => st.index === stageParam) ?? STAGES[0];
 const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
 const quality: GfxQuality = (params.get('gfx') as GfxQuality | null) ?? (coarse ? 'low' : 'high');
 
-const session = new FlightSession(stage);
+const sessions = new Map<string, FlightSession>();
+const sessionFor = (st: StageSpec): FlightSession => {
+  let s = sessions.get(st.id);
+  if (!s) {
+    s = new FlightSession(st);
+    sessions.set(st.id, s);
+  }
+  return s;
+};
+let session = sessionFor(stage);
 const world = $<HTMLCanvasElement>('world');
 const overlay = $<HTMLCanvasElement>('overlay');
 const octx = overlay.getContext('2d')!;
@@ -32,6 +45,33 @@ function resize(): void {
 }
 window.addEventListener('resize', resize);
 resize();
+
+// ---- ステージの選択 ----
+const stageButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('#stages .stg'));
+function switchStage(st: StageSpec): void {
+  if (session.phase === 'flight' || st === stage) return;
+  const prev = session;
+  stage = st;
+  session = sessionFor(st);
+  session.setAim(0, prev.elevation, prev.yaw);
+  if (session.presetId !== prev.presetId) session.selectPreset(prev.presetId);
+  session.resetAim();
+  scene.setStage(st);
+  ghost = loadGhost(st.id);
+  stageButtons.forEach((b) => b.classList.toggle('sel', Number(b.dataset.stage) === st.index));
+  const url = new URL(location.href);
+  url.searchParams.set('stage', String(st.index));
+  history.replaceState(null, '', url);
+  retry();
+}
+stageButtons.forEach((b) => {
+  b.classList.toggle('sel', Number(b.dataset.stage) === stage.index);
+  b.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    const st = STAGES.find((x) => x.index === Number(b.dataset.stage));
+    if (st) switchStage(st);
+  });
+});
 
 // ---- 機体の選択 ----
 const pick = (id: PresetId): void => {
@@ -147,8 +187,9 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowLeft') session.setAim(session.charge, session.elevation, session.yaw + 0.04);
     if (e.key === 'ArrowRight') session.setAim(session.charge, session.elevation, session.yaw - 0.04);
     if (e.key === ' ' && !e.repeat && !spaceLocked) session.setAim(0.01, session.elevation, session.yaw);
-    if (e.key === '1') pick('dart');
-    if (e.key === '2') pick('glide');
+    if (e.key === 'd') pick('dart');
+    if (e.key === 'g') pick('glide');
+    if (e.key === '1' || e.key === '2' || e.key === '3') switchStage(STAGES[Number(e.key) - 1]);
   } else if (resultVisible() && (e.key === ' ' || e.key === 'Enter') && !e.repeat) {
     retry();
     // リトライに使ったスペースを押したままでも溜めが始まらないよう、離すまで無視する
@@ -164,6 +205,7 @@ window.addEventListener('keyup', (e) => {
 });
 
 // ---- 結果カード → もう一回 ----
+let lastResult: FlightResult | null = null;
 let spaceLocked = false;
 let resultTimer: number | undefined;
 const resultVisible = (): boolean => $('result').classList.contains('show');
@@ -172,9 +214,117 @@ const onAgain = (e: Event): void => {
   e.stopPropagation();
   if (resultVisible()) retry();
 };
-$('result').addEventListener('pointerdown', onAgain);
+$('result').addEventListener('pointerdown', (e) => {
+  if ((e.target as HTMLElement).closest('.tool')) return;
+  onAgain(e);
+});
+
+// ---- リプレイURL ----
+const flash = (id: string): void => {
+  $(id).classList.add('done');
+  window.setTimeout(() => $(id).classList.remove('done'), 1600);
+};
+$('share').addEventListener('pointerdown', (e) => e.stopPropagation());
+$('share').addEventListener('click', async (e) => {
+  e.stopPropagation();
+  const r = lastResult;
+  if (!r) return;
+  const code = await encodeReplay({
+    stageIndex: stage.index, presetId: r.presetId, score: r.score, distance: r.distance,
+    maxAltitude: r.maxAltitude, thermalCombo: r.thermalCombo, frames: [...r.frames],
+  });
+  const url = replayUrl(code);
+  try {
+    if (coarse && navigator.share) await navigator.share({ url });
+    else await navigator.clipboard.writeText(url);
+    flash('share');
+  } catch {
+    window.prompt('URL', url);
+  }
+});
+
+/** リプレイを読み込む：そのステージへ移って再生し、終わったらゴーストとして挑戦できる */
+async function loadReplay(code: string): Promise<void> {
+  const rep = await decodeReplay(code);
+  if (!rep) return;
+  const st = STAGES.find((x) => x.index === rep.stageIndex);
+  if (!st) return;
+  if (session.phase === 'flight' && !session.replayFrames) return;
+  switchStage(st);
+  retry();
+  playReplay(rep);
+}
+function playReplay(rep: ReplayData, speed = 1): void {
+  ghost = { score: rep.score, presetId: rep.presetId, frames: rep.frames };
+  session.startReplay(rep.presetId, rep.frames, { distance: rep.distance, maxAltitude: rep.maxAltitude, thermalCombo: rep.thermalCombo, score: rep.score }, speed);
+}
+const codeFrom = (text: string): string | null => {
+  const m = /(?:#|[?&])r=([A-Za-z0-9_-]+)/.exec(text);
+  return m ? m[1] : /^[uz][A-Za-z0-9_-]{20,}$/.test(text.trim()) ? text.trim() : null;
+};
+window.addEventListener('paste', (e) => {
+  const code = codeFrom(e.clipboardData?.getData('text') ?? '');
+  if (code) void loadReplay(code);
+});
+window.addEventListener('hashchange', () => {
+  const code = codeFrom(location.hash);
+  if (code) void loadReplay(code);
+});
+
+// ---- GIF：直前の飛行を 1.5 倍速で再生しながら撮る ----
+const GIF_W = 320;
+const GIF_FPS = 10;
+const GIF_MAX_FRAMES = 90;
+let gifRec: { enc: GifEncoder; ctx: CanvasRenderingContext2D; h: number; acc: number } | null = null;
+$('gif').addEventListener('pointerdown', (e) => e.stopPropagation());
+$('gif').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const r = lastResult;
+  if (!r || gifRec) return;
+  const h = Math.round((GIF_W * world.height) / Math.max(1, world.width) / 2) * 2;
+  const cv = document.createElement('canvas');
+  cv.width = GIF_W;
+  cv.height = h;
+  gifRec = { enc: new GifEncoder(GIF_W, h, Math.round(100 / GIF_FPS)), ctx: cv.getContext('2d', { willReadFrequently: true })!, h, acc: 1 };
+  $('gif').classList.add('busy');
+  $('rec').classList.add('show');
+  retry();
+  session.startReplay(r.presetId, r.frames, { distance: r.distance, maxAltitude: r.maxAltitude, thermalCombo: r.thermalCombo, score: r.score }, 1.5);
+});
+function captureGif(dt: number): void {
+  const g = gifRec;
+  if (!g || session.phase === 'aim') return;
+  g.acc += dt;
+  if (g.acc < 1 / GIF_FPS || g.enc.frameCount >= GIF_MAX_FRAMES) return;
+  g.acc = 0;
+  g.ctx.drawImage(world, 0, 0, GIF_W, g.h);
+  g.enc.addFrame(g.ctx.getImageData(0, 0, GIF_W, g.h).data);
+}
+function finishGif(): void {
+  const g = gifRec;
+  gifRec = null;
+  $('rec').classList.remove('show');
+  $('gif').classList.remove('busy');
+  if (!g || g.enc.frameCount === 0) return;
+  const blob = new Blob([g.enc.finish() as Uint8Array<ArrayBuffer>], { type: 'image/gif' });
+  const name = `paper-glider-stage${stage.index}.gif`;
+  const file = new File([blob], name, { type: 'image/gif' });
+  if (coarse && navigator.canShare?.({ files: [file] })) {
+    void navigator.share({ files: [file] }).catch(() => undefined);
+  } else {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+  flash('gif');
+}
 
 function retry(): void {
+  if (gifRec && session.replayFrames && session.phase !== 'aim') return;
   window.clearTimeout(resultTimer);
   resultTimer = undefined;
   $('result').classList.remove('show');
@@ -198,9 +348,12 @@ function frame(now: number): void {
   if (keys.has('ArrowDown') || keys.has('s')) pitch = -1;
   session.pitchInput = session.phase === 'flight' ? pitch : 0;
 
+  const replaying = !!session.replayFrames;
+  session.ghostFrames = replaying ? null : ghost?.frames ?? null;
   session.update(dt);
-  const gFrame = ghost && session.phase !== 'aim' ? ghostFrameAt(ghost, session.flightTime) : null;
+  const gFrame = ghost && !replaying && session.phase !== 'aim' ? ghostFrameAt(ghost, session.flightTime) : null;
   scene.render(session, dt, gFrame, ghost?.presetId ?? null);
+  captureGif(dt * session.replaySpeed);
   audio.update(session.body.airspeed, session.phase === 'flight');
   updateHud();
   drawOverlay(now);
@@ -218,12 +371,13 @@ function updateHud(): void {
   bar.style.height = `${Math.abs(k) * 50}%`;
   bar.style.background = k >= 0 ? 'var(--accent-physics)' : 'var(--accent-danger)';
   const combo = $('combo');
-  const n = stage.heatSources.length;
+  const n = Math.max(3, Math.min(5, session.thermalCombo));
   if (combo.childElementCount !== n) combo.innerHTML = '<i></i>'.repeat(n);
   Array.from(combo.children).forEach((c, i) => c.classList.toggle('on', i < session.thermalCombo));
 
   const aiming = session.phase === 'aim';
   $('dock').classList.toggle('hidden', !aiming);
+  $('stages').classList.toggle('hidden', !aiming);
   $('elev').classList.toggle('hidden', !aiming);
   if (aiming) drawElev();
   const flying = session.phase === 'flight';
@@ -235,7 +389,10 @@ function updateHud(): void {
   if (session.result && !resultShown) {
     resultShown = true;
     const r = session.result;
-    const best = saveIfBest(stage.id, r);
+    const isReplay = !!session.replayFrames;
+    const best = !isReplay && saveIfBest(stage.id, r);
+    if (!isReplay) lastResult = r;
+    if (gifRec) finishGif();
     if (best) ghost = loadGhost(stage.id);
     $('rScore').textContent = String(r.score);
     $('rDist').textContent = `${r.distance.toFixed(1)}m`;
@@ -301,6 +458,10 @@ function drawOverlay(now: number): void {
 }
 
 requestAnimationFrame(frame);
+{
+  const code = codeFrom(location.hash);
+  if (code) void loadReplay(code);
+}
 
 // テスト用フック（?debug のときだけ）
 if (params.has('debug')) (window as unknown as { __pg: unknown }).__pg = { session, scene };

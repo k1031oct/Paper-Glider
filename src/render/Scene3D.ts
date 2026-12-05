@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { FlightSession, FlightFrame } from '../sim/FlightSession';
 import { PRESETS, type PresetId } from '../sim/GliderModel';
-import type { StageSpec } from '../sim/Stage';
+import { CLASSROOM_WINDOW, type StageSpec } from '../sim/Stage';
 import type { V3 } from '../sim/vec';
 import { GliderMesh } from './GliderMesh';
 import { makeDotTexture, makeFacadeTexture, makeGroundTexture, makePaperTexture, makeSkyTexture } from './Textures';
@@ -11,6 +11,7 @@ export type GfxQuality = 'high' | 'low';
 const CHALK = 0xf4f1ea;
 const PHYSICS = 0x4cc9f0;
 const DUST_COUNT_HIGH = 900;
+const SHOP_COLORS = [0xd8b48a, 0xc9a2a0, 0xb8c4a2, 0xe0cfa0, 0xa9b8c9, 0xd6a77a, 0xc2b2d0, 0xd8b48a, 0xb0a090];
 const DUST_COUNT_LOW = 400;
 
 /**
@@ -31,12 +32,15 @@ export class Scene3D {
   private readonly smoke: THREE.Points;
   private readonly smokePos: Float32Array;
   private readonly smokeAge: Float32Array;
+  private readonly wakePts: THREE.LineSegments;
+  private readonly wakePos: Float32Array;
+  private readonly wakeCol: Float32Array;
   private readonly camPos = new THREE.Vector3();
   private readonly camLook = new THREE.Vector3();
   private orbit = 0;
   private readonly tmpV: V3 = [0, 0, 0];
 
-  constructor(canvas: HTMLCanvasElement, private readonly stage: StageSpec, public readonly quality: GfxQuality) {
+  constructor(canvas: HTMLCanvasElement, private stage: StageSpec, public readonly quality: GfxQuality) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high', powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'high' ? 2 : 1.25));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -96,6 +100,21 @@ export class Scene3D {
     this.dust.frustumCulled = false;
     this.scene.add(this.dust);
 
+    // 翼端渦（後流）：自機は白、ゴーストは青のチョーク線で、時間とともに薄れる
+    const wn = 900 * 2;
+    this.wakePos = new Float32Array(wn * 3);
+    this.wakeCol = new Float32Array(wn * 3);
+    const wg = new THREE.BufferGeometry();
+    wg.setAttribute('position', new THREE.BufferAttribute(this.wakePos, 3));
+    wg.setAttribute('color', new THREE.BufferAttribute(this.wakeCol, 3));
+    wg.setDrawRange(0, 0);
+    this.wakePts = new THREE.LineSegments(
+      wg,
+      new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }),
+    );
+    this.wakePts.frustumCulled = false;
+    this.scene.add(this.wakePts);
+
     // 焼却炉の煙
     const sn = 160;
     this.smokePos = new Float32Array(sn * 3);
@@ -109,6 +128,12 @@ export class Scene3D {
     );
     this.smoke.frustumCulled = false;
     this.scene.add(this.smoke);
+  }
+
+  /** ステージ切り替え（世界は共通なので、投げる場所と空気の参照だけ変わる） */
+  public setStage(stage: StageSpec): void {
+    this.stage = stage;
+    for (let i = 0; i < this.dustLife.length; i++) this.respawnDust(i, true, stage.launch);
   }
 
   public resize(w: number, h: number): void {
@@ -139,6 +164,7 @@ export class Scene3D {
     (this.shadow.material as THREE.MeshBasicMaterial).opacity = 0.4 / (1 + h * 0.12);
     this.shadow.scale.setScalar(1 + h * 0.05);
 
+    this.updateWake(session);
     this.updateDust(session, dt);
     this.updateSmoke(session, dt);
     this.updateRings(session, dt);
@@ -206,6 +232,39 @@ export class Scene3D {
     this.camera.lookAt(this.camLook);
   }
 
+  private updateWake(s: FlightSession): void {
+    // 同じ機体・同じ翼端の小片を順につないで、渦の筋を線で描く
+    const puffs = s.wake.puffs;
+    const last: (number | undefined)[] = [undefined, undefined, undefined, undefined];
+    const max = this.wakePos.length / 3;
+    let v = 0;
+    const put = (i: number, p: (typeof puffs)[number]): void => {
+      this.wakePos[i * 3] = p.pos[0];
+      this.wakePos[i * 3 + 1] = p.pos[1];
+      this.wakePos[i * 3 + 2] = p.pos[2];
+      const k = 0.6 * Math.max(0, 1 - p.age / 3);
+      const c = p.source === 1 ? [0.3, 0.79, 0.94] : [0.96, 0.95, 0.92];
+      this.wakeCol[i * 3] = c[0] * k;
+      this.wakeCol[i * 3 + 1] = c[1] * k;
+      this.wakeCol[i * 3 + 2] = c[2] * k;
+    };
+    for (let i = 0; i < puffs.length && v + 2 <= max; i++) {
+      const p = puffs[i];
+      const key = p.source * 2 + p.side;
+      const j = last[key];
+      last[key] = i;
+      if (j === undefined) continue;
+      const q = puffs[j];
+      if (q.age - p.age > 0.1 || q.age < 0.15) continue;
+      put(v++, q);
+      put(v++, p);
+    }
+    const g = this.wakePts.geometry;
+    g.setDrawRange(0, v);
+    (g.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (g.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+  }
+
   private respawnDust(i: number, anywhere: boolean, near?: V3): void {
     const st = this.stage;
     let x: number;
@@ -217,14 +276,18 @@ export class Scene3D {
       y = Math.max(0.5, near[1] + (Math.random() - 0.5) * 16);
       z = near[2] + (Math.random() - 0.5) * 40;
     } else if (r < 0.85) {
-      const s = st.heatSources[Math.floor(Math.random() * st.heatSources.length)];
+      // 近くの熱源ほど粉を多く（遠くの熱源は見えないので）
+      const cx = near ? near[0] : st.launch[0];
+      const nearby = st.heatSources.filter((h) => Math.abs(h.pos[0] - cx) < 170);
+      const list = nearby.length ? nearby : st.heatSources;
+      const s = list[Math.floor(Math.random() * list.length)];
       const a = Math.random() * Math.PI * 2;
       const d = Math.sqrt(Math.random()) * s.radius * 1.3;
       x = s.pos[0] + Math.cos(a) * d;
       z = s.pos[2] + Math.sin(a) * d;
       y = s.pos[1] + Math.random() * 3;
     } else {
-      x = Math.random() * 320;
+      x = (near ? near[0] : st.launch[0]) - 40 + Math.random() * 240;
       y = 0.5 + Math.random() * 25;
       z = (Math.random() - 0.5) * 120;
     }
@@ -292,10 +355,19 @@ export class Scene3D {
 
   private buildGround(): void {
     const tex = makeGroundTexture();
-    const yard = new THREE.Mesh(new THREE.PlaneGeometry(400, 200), new THREE.MeshStandardMaterial({ map: tex, roughness: 1 }));
+    const yard = new THREE.Mesh(new THREE.PlaneGeometry(290, 200), new THREE.MeshStandardMaterial({ map: tex, roughness: 1 }));
     yard.rotation.x = -Math.PI / 2;
-    yard.position.set(200, 0, 0);
+    yard.position.set(145, 0, 0);
     this.scene.add(yard);
+    // 商店街の通り（アスファルト）と歩道
+    const street = new THREE.Mesh(new THREE.PlaneGeometry(190, 200), new THREE.MeshStandardMaterial({ color: 0x8f8a80, roughness: 0.95 }));
+    street.rotation.x = -Math.PI / 2;
+    street.position.set(385, 0, 0);
+    this.scene.add(street);
+    const lane = new THREE.Mesh(new THREE.PlaneGeometry(190, 0.4), new THREE.MeshBasicMaterial({ color: CHALK }));
+    lane.rotation.x = -Math.PI / 2;
+    lane.position.set(385, 0.02, 0);
+    this.scene.add(lane);
     const field = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshStandardMaterial({ color: 0x7d8f5a, roughness: 1 }));
     field.rotation.x = -Math.PI / 2;
     field.position.set(200, -0.05, 0);
@@ -321,7 +393,7 @@ export class Scene3D {
         // 校舎：窓のある壁（投げる窓だけ開いている）＋奥の建物
         const wallMat = new THREE.MeshStandardMaterial({ map: facade, roughness: 0.9 });
         facade.repeat.set(10, 1);
-        const l = this.stage.launch;
+        const l = CLASSROOM_WINDOW;
         const x0 = o.max[0] - 0.3;
         const x1 = o.max[0];
         const hole = { y0: l[1] - 1.4, y1: l[1] + 1.4, z0: l[2] - 1.6, z1: l[2] + 1.6 };
@@ -345,7 +417,7 @@ export class Scene3D {
         crown.position.set(cx, 2 + (o.max[1] - 2) / 2, cz);
         this.scene.add(trunk, crown);
       } else {
-        const color = o.kind === 'gym' ? 0xb9c2c6 : 0xd8b48a;
+        const color = o.kind === 'gym' ? 0xb9c2c6 : o.kind === 'podium' ? 0x9a7b55 : SHOP_COLORS[o.id.length + o.min[0] % 5 | 0] ?? 0xd8b48a;
         this.scene.add(this.chalkBox(o.min, o.max, new THREE.MeshStandardMaterial({ color, roughness: 0.85 })));
       }
     }
