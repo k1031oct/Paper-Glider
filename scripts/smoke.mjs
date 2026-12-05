@@ -18,12 +18,12 @@ const errors = [];
 const problems = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-await page.goto(pathToFileURL(target).href);
+await page.goto(pathToFileURL(target).href + '?debug&gfx=low'); // low gfx keeps headless swiftshader fast enough
 await page.waitForTimeout(2500);
 
 const resultShown = () => page.evaluate(() => document.getElementById('result').classList.contains('show'));
 const waitResult = () =>
-  page.waitForFunction(() => document.getElementById('result').classList.contains('show'), null, { timeout: 90000 }).then(() => true, () => false);
+  page.waitForFunction(() => document.getElementById('result').classList.contains('show'), null, { timeout: 180000 }).then(() => true, () => false);
 const throwByDrag = async () => {
   // pull back (drag down) and release to throw
   await page.mouse.move(640, 380);
@@ -64,10 +64,10 @@ if (!(await waitResult())) fail('2nd throw: result card did not appear');
 await page.keyboard.down(' ');
 await page.waitForTimeout(700);
 await page.keyboard.up(' ');
-await page.waitForTimeout(500);
+await page.waitForTimeout(1500);
 if (await resultShown()) fail('space retry: result card still shown');
-const d3 = await page.textContent('#dist');
-if (!d3.startsWith('0.0')) fail(`space retry: plane was thrown by itself (dist ${d3})`);
+const phase3 = await page.evaluate(() => window.__pg.session.phase);
+if (phase3 !== 'aim') fail(`space retry: plane was thrown by itself (phase ${phase3})`);
 
 // replay link + GIF from the 2nd result is not possible after Space retry, so throw once more
 await throwByDrag();
