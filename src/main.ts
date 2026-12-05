@@ -1,18 +1,28 @@
 import { Scene3D, type GfxQuality } from './render/Scene3D';
 import { FlightSession } from './sim/FlightSession';
 import type { PresetId } from './sim/GliderModel';
-import { STAGE_SCHOOLYARD } from './sim/Stage';
+import { STAGES, type StageSpec } from './sim/Stage';
 import { ghostFrameAt, loadGhost, saveIfBest, type GhostRecord } from './ui/GhostStore';
 import { WindAudio } from './ui/WindAudio';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
-const stage = STAGE_SCHOOLYARD;
 const params = new URLSearchParams(location.search);
+const stageParam = Number(params.get('stage') ?? '1');
+let stage: StageSpec = STAGES.find((st) => st.index === stageParam) ?? STAGES[0];
 const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
 const quality: GfxQuality = (params.get('gfx') as GfxQuality | null) ?? (coarse ? 'low' : 'high');
 
-const session = new FlightSession(stage);
+const sessions = new Map<string, FlightSession>();
+const sessionFor = (st: StageSpec): FlightSession => {
+  let s = sessions.get(st.id);
+  if (!s) {
+    s = new FlightSession(st);
+    sessions.set(st.id, s);
+  }
+  return s;
+};
+let session = sessionFor(stage);
 const world = $<HTMLCanvasElement>('world');
 const overlay = $<HTMLCanvasElement>('overlay');
 const octx = overlay.getContext('2d')!;
@@ -32,6 +42,33 @@ function resize(): void {
 }
 window.addEventListener('resize', resize);
 resize();
+
+// ---- ステージの選択 ----
+const stageButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('#stages .stg'));
+function switchStage(st: StageSpec): void {
+  if (session.phase === 'flight' || st === stage) return;
+  const prev = session;
+  stage = st;
+  session = sessionFor(st);
+  session.setAim(0, prev.elevation, prev.yaw);
+  if (session.presetId !== prev.presetId) session.selectPreset(prev.presetId);
+  session.resetAim();
+  scene.setStage(st);
+  ghost = loadGhost(st.id);
+  stageButtons.forEach((b) => b.classList.toggle('sel', Number(b.dataset.stage) === st.index));
+  const url = new URL(location.href);
+  url.searchParams.set('stage', String(st.index));
+  history.replaceState(null, '', url);
+  retry();
+}
+stageButtons.forEach((b) => {
+  b.classList.toggle('sel', Number(b.dataset.stage) === stage.index);
+  b.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    const st = STAGES.find((x) => x.index === Number(b.dataset.stage));
+    if (st) switchStage(st);
+  });
+});
 
 // ---- 機体の選択 ----
 const pick = (id: PresetId): void => {
@@ -147,8 +184,9 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowLeft') session.setAim(session.charge, session.elevation, session.yaw + 0.04);
     if (e.key === 'ArrowRight') session.setAim(session.charge, session.elevation, session.yaw - 0.04);
     if (e.key === ' ' && !e.repeat && !spaceLocked) session.setAim(0.01, session.elevation, session.yaw);
-    if (e.key === '1') pick('dart');
-    if (e.key === '2') pick('glide');
+    if (e.key === 'd') pick('dart');
+    if (e.key === 'g') pick('glide');
+    if (e.key === '1' || e.key === '2' || e.key === '3') switchStage(STAGES[Number(e.key) - 1]);
   } else if (resultVisible() && (e.key === ' ' || e.key === 'Enter') && !e.repeat) {
     retry();
     // リトライに使ったスペースを押したままでも溜めが始まらないよう、離すまで無視する
@@ -218,12 +256,13 @@ function updateHud(): void {
   bar.style.height = `${Math.abs(k) * 50}%`;
   bar.style.background = k >= 0 ? 'var(--accent-physics)' : 'var(--accent-danger)';
   const combo = $('combo');
-  const n = stage.heatSources.length;
+  const n = Math.max(3, Math.min(5, session.thermalCombo));
   if (combo.childElementCount !== n) combo.innerHTML = '<i></i>'.repeat(n);
   Array.from(combo.children).forEach((c, i) => c.classList.toggle('on', i < session.thermalCombo));
 
   const aiming = session.phase === 'aim';
   $('dock').classList.toggle('hidden', !aiming);
+  $('stages').classList.toggle('hidden', !aiming);
   $('elev').classList.toggle('hidden', !aiming);
   if (aiming) drawElev();
   const flying = session.phase === 'flight';

@@ -37,7 +37,11 @@ describe('空気の場（4D Space Engine 粗格子＋媒質ソルバ）', () => 
   const air = new AirField(STAGE_SCHOOLYARD);
   air.warmUp(30);
   it('熱源の上に上昇気流ができる', () => {
-    for (const s of STAGE_SCHOOLYARD.heatSources.filter((h) => h.kind !== 'roof')) {
+    // このステージの空気の格子に（端から1セル以上）入っている地上の熱源
+    const inside = (x: number): boolean => x > air.grid.minBound[0] + 8 && x < air.grid.maxBound[0] - 8;
+    const sources = STAGE_SCHOOLYARD.heatSources.filter((h) => h.kind !== 'roof' && inside(h.pos[0]));
+    expect(sources.length).toBeGreaterThanOrEqual(4);
+    for (const s of sources) {
       expect(air.sample([s.pos[0], 6, s.pos[2]])[1]).toBeGreaterThan(1.2);
     }
   });

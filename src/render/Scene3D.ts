@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { FlightSession, FlightFrame } from '../sim/FlightSession';
 import { PRESETS, type PresetId } from '../sim/GliderModel';
-import type { StageSpec } from '../sim/Stage';
+import { CLASSROOM_WINDOW, type StageSpec } from '../sim/Stage';
 import type { V3 } from '../sim/vec';
 import { GliderMesh } from './GliderMesh';
 import { makeDotTexture, makeFacadeTexture, makeGroundTexture, makePaperTexture, makeSkyTexture } from './Textures';
@@ -11,6 +11,7 @@ export type GfxQuality = 'high' | 'low';
 const CHALK = 0xf4f1ea;
 const PHYSICS = 0x4cc9f0;
 const DUST_COUNT_HIGH = 900;
+const SHOP_COLORS = [0xd8b48a, 0xc9a2a0, 0xb8c4a2, 0xe0cfa0, 0xa9b8c9, 0xd6a77a, 0xc2b2d0, 0xd8b48a, 0xb0a090];
 const DUST_COUNT_LOW = 400;
 
 /**
@@ -36,7 +37,7 @@ export class Scene3D {
   private orbit = 0;
   private readonly tmpV: V3 = [0, 0, 0];
 
-  constructor(canvas: HTMLCanvasElement, private readonly stage: StageSpec, public readonly quality: GfxQuality) {
+  constructor(canvas: HTMLCanvasElement, private stage: StageSpec, public readonly quality: GfxQuality) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high', powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'high' ? 2 : 1.25));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -109,6 +110,12 @@ export class Scene3D {
     );
     this.smoke.frustumCulled = false;
     this.scene.add(this.smoke);
+  }
+
+  /** ステージ切り替え（世界は共通なので、投げる場所と空気の参照だけ変わる） */
+  public setStage(stage: StageSpec): void {
+    this.stage = stage;
+    for (let i = 0; i < this.dustLife.length; i++) this.respawnDust(i, true, stage.launch);
   }
 
   public resize(w: number, h: number): void {
@@ -217,14 +224,18 @@ export class Scene3D {
       y = Math.max(0.5, near[1] + (Math.random() - 0.5) * 16);
       z = near[2] + (Math.random() - 0.5) * 40;
     } else if (r < 0.85) {
-      const s = st.heatSources[Math.floor(Math.random() * st.heatSources.length)];
+      // 近くの熱源ほど粉を多く（遠くの熱源は見えないので）
+      const cx = near ? near[0] : st.launch[0];
+      const nearby = st.heatSources.filter((h) => Math.abs(h.pos[0] - cx) < 170);
+      const list = nearby.length ? nearby : st.heatSources;
+      const s = list[Math.floor(Math.random() * list.length)];
       const a = Math.random() * Math.PI * 2;
       const d = Math.sqrt(Math.random()) * s.radius * 1.3;
       x = s.pos[0] + Math.cos(a) * d;
       z = s.pos[2] + Math.sin(a) * d;
       y = s.pos[1] + Math.random() * 3;
     } else {
-      x = Math.random() * 320;
+      x = (near ? near[0] : st.launch[0]) - 40 + Math.random() * 240;
       y = 0.5 + Math.random() * 25;
       z = (Math.random() - 0.5) * 120;
     }
@@ -292,10 +303,19 @@ export class Scene3D {
 
   private buildGround(): void {
     const tex = makeGroundTexture();
-    const yard = new THREE.Mesh(new THREE.PlaneGeometry(400, 200), new THREE.MeshStandardMaterial({ map: tex, roughness: 1 }));
+    const yard = new THREE.Mesh(new THREE.PlaneGeometry(290, 200), new THREE.MeshStandardMaterial({ map: tex, roughness: 1 }));
     yard.rotation.x = -Math.PI / 2;
-    yard.position.set(200, 0, 0);
+    yard.position.set(145, 0, 0);
     this.scene.add(yard);
+    // 商店街の通り（アスファルト）と歩道
+    const street = new THREE.Mesh(new THREE.PlaneGeometry(190, 200), new THREE.MeshStandardMaterial({ color: 0x8f8a80, roughness: 0.95 }));
+    street.rotation.x = -Math.PI / 2;
+    street.position.set(385, 0, 0);
+    this.scene.add(street);
+    const lane = new THREE.Mesh(new THREE.PlaneGeometry(190, 0.4), new THREE.MeshBasicMaterial({ color: CHALK }));
+    lane.rotation.x = -Math.PI / 2;
+    lane.position.set(385, 0.02, 0);
+    this.scene.add(lane);
     const field = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshStandardMaterial({ color: 0x7d8f5a, roughness: 1 }));
     field.rotation.x = -Math.PI / 2;
     field.position.set(200, -0.05, 0);
@@ -321,7 +341,7 @@ export class Scene3D {
         // 校舎：窓のある壁（投げる窓だけ開いている）＋奥の建物
         const wallMat = new THREE.MeshStandardMaterial({ map: facade, roughness: 0.9 });
         facade.repeat.set(10, 1);
-        const l = this.stage.launch;
+        const l = CLASSROOM_WINDOW;
         const x0 = o.max[0] - 0.3;
         const x1 = o.max[0];
         const hole = { y0: l[1] - 1.4, y1: l[1] + 1.4, z0: l[2] - 1.6, z1: l[2] + 1.6 };
@@ -345,7 +365,7 @@ export class Scene3D {
         crown.position.set(cx, 2 + (o.max[1] - 2) / 2, cz);
         this.scene.add(trunk, crown);
       } else {
-        const color = o.kind === 'gym' ? 0xb9c2c6 : 0xd8b48a;
+        const color = o.kind === 'gym' ? 0xb9c2c6 : o.kind === 'podium' ? 0x9a7b55 : SHOP_COLORS[o.id.length + o.min[0] % 5 | 0] ?? 0xd8b48a;
         this.scene.add(this.chalkBox(o.min, o.max, new THREE.MeshStandardMaterial({ color, roughness: 0.85 })));
       }
     }
