@@ -152,3 +152,35 @@ describe('投げて飛ばす一連の流れ', () => {
     expect(dist(0.95)).toBeGreaterThanOrEqual(dist(0.3) - 1);
   });
 });
+
+describe('後流（翼端渦）', () => {
+  it('真後ろは吹き下ろし、翼端のすぐ外は吹き上げ', async () => {
+    const { WakeField } = await import('../src/sim/WakeField');
+    const w = new WakeField();
+    for (let i = 0; i < 60; i++) w.emit([i * 0.1, 10, 0], [6, 0, 0], [0, 0.039, 0], [0, 0, 1], 0.1, 1, 1 / 60);
+    const at = (z: number): number => w.addVelocity([3, 10, z], [0, 0, 0])[1];
+    expect(at(0)).toBeLessThan(-0.05);
+    expect(at(0.12)).toBeGreaterThan(0.03);
+    expect(at(-0.12)).toBeGreaterThan(0.03);
+    expect(Math.abs(at(1.0))).toBeLessThan(0.01);
+  });
+  it('ゴーストの真後ろを飛ぶと後流の吹き下ろしを受ける', () => {
+    const s = new FlightSession(STAGE_SCHOOLYARD);
+    s.selectPreset('glide');
+    s.setAim(0.6, 0.15, 0);
+    s.release();
+    for (let t = 0; t < 4 && !s.result; t += 1 / 60) s.update(1 / 60);
+    const frames = [...((s as unknown as { frames: { t: number; pos: V3; quat: [number, number, number, number]; elevator: number }[] }).frames)];
+    s.resetAim();
+    // 同じ軌跡を 0.2 秒先に飛ぶゴースト
+    s.ghostFrames = frames.map((f) => ({ ...f, t: f.t - 0.2 })).filter((f) => f.t >= 0);
+    s.setAim(0.6, 0.15, 0);
+    s.release();
+    let minW = 0;
+    for (let t = 0; t < 3 && !s.result; t += 1 / 60) {
+      s.update(1 / 60);
+      minW = Math.min(minW, s.wakeAt[1][1]);
+    }
+    expect(minW).toBeLessThan(-0.05);
+  });
+});

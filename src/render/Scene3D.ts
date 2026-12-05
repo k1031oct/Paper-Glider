@@ -32,6 +32,9 @@ export class Scene3D {
   private readonly smoke: THREE.Points;
   private readonly smokePos: Float32Array;
   private readonly smokeAge: Float32Array;
+  private readonly wakePts: THREE.LineSegments;
+  private readonly wakePos: Float32Array;
+  private readonly wakeCol: Float32Array;
   private readonly camPos = new THREE.Vector3();
   private readonly camLook = new THREE.Vector3();
   private orbit = 0;
@@ -97,6 +100,21 @@ export class Scene3D {
     this.dust.frustumCulled = false;
     this.scene.add(this.dust);
 
+    // 翼端渦（後流）：自機は白、ゴーストは青のチョーク線で、時間とともに薄れる
+    const wn = 900 * 2;
+    this.wakePos = new Float32Array(wn * 3);
+    this.wakeCol = new Float32Array(wn * 3);
+    const wg = new THREE.BufferGeometry();
+    wg.setAttribute('position', new THREE.BufferAttribute(this.wakePos, 3));
+    wg.setAttribute('color', new THREE.BufferAttribute(this.wakeCol, 3));
+    wg.setDrawRange(0, 0);
+    this.wakePts = new THREE.LineSegments(
+      wg,
+      new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }),
+    );
+    this.wakePts.frustumCulled = false;
+    this.scene.add(this.wakePts);
+
     // 焼却炉の煙
     const sn = 160;
     this.smokePos = new Float32Array(sn * 3);
@@ -146,6 +164,7 @@ export class Scene3D {
     (this.shadow.material as THREE.MeshBasicMaterial).opacity = 0.4 / (1 + h * 0.12);
     this.shadow.scale.setScalar(1 + h * 0.05);
 
+    this.updateWake(session);
     this.updateDust(session, dt);
     this.updateSmoke(session, dt);
     this.updateRings(session, dt);
@@ -211,6 +230,39 @@ export class Scene3D {
     this.camPos.y = Math.max(this.camPos.y, this.groundHeightAt([this.camPos.x, this.camPos.y, this.camPos.z]) + 0.25);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
+  }
+
+  private updateWake(s: FlightSession): void {
+    // 同じ機体・同じ翼端の小片を順につないで、渦の筋を線で描く
+    const puffs = s.wake.puffs;
+    const last: (number | undefined)[] = [undefined, undefined, undefined, undefined];
+    const max = this.wakePos.length / 3;
+    let v = 0;
+    const put = (i: number, p: (typeof puffs)[number]): void => {
+      this.wakePos[i * 3] = p.pos[0];
+      this.wakePos[i * 3 + 1] = p.pos[1];
+      this.wakePos[i * 3 + 2] = p.pos[2];
+      const k = 0.6 * Math.max(0, 1 - p.age / 3);
+      const c = p.source === 1 ? [0.3, 0.79, 0.94] : [0.96, 0.95, 0.92];
+      this.wakeCol[i * 3] = c[0] * k;
+      this.wakeCol[i * 3 + 1] = c[1] * k;
+      this.wakeCol[i * 3 + 2] = c[2] * k;
+    };
+    for (let i = 0; i < puffs.length && v + 2 <= max; i++) {
+      const p = puffs[i];
+      const key = p.source * 2 + p.side;
+      const j = last[key];
+      last[key] = i;
+      if (j === undefined) continue;
+      const q = puffs[j];
+      if (q.age - p.age > 0.1 || q.age < 0.15) continue;
+      put(v++, q);
+      put(v++, p);
+    }
+    const g = this.wakePts.geometry;
+    g.setDrawRange(0, v);
+    (g.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (g.attributes.color as THREE.BufferAttribute).needsUpdate = true;
   }
 
   private respawnDust(i: number, anywhere: boolean, near?: V3): void {

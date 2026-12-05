@@ -236,6 +236,7 @@ function frame(now: number): void {
   if (keys.has('ArrowDown') || keys.has('s')) pitch = -1;
   session.pitchInput = session.phase === 'flight' ? pitch : 0;
 
+  session.ghostFrames = ghost?.frames ?? null;
   session.update(dt);
   const gFrame = ghost && session.phase !== 'aim' ? ghostFrameAt(ghost, session.flightTime) : null;
   scene.render(session, dt, gFrame, ghost?.presetId ?? null);
