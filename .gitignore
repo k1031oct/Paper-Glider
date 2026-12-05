@@ -1,3 +1,9 @@
 node_modules
 dist
 *.tmp.ts
+desktop/bundle.html
+desktop/app.ico
+desktop/bin
+desktop/obj
+desktop/publish_out
+LICENSE.txt

@@ -10,7 +10,11 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "check": "npm run typecheck && npm test && npm run build",
+    "build:bundle": "node scripts/build-win.mjs --bundle-only",
+    "build:win": "npm test && node scripts/build-win.mjs",
+    "smoke": "node scripts/build-win.mjs --bundle-only && node scripts/smoke.mjs"
   },
   "dependencies": {
     "@types/three": "^0.187.0",
