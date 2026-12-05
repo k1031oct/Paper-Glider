@@ -34,3 +34,13 @@ npm run build      # dist/web へビルド
 | `src/ui/` | ゴースト（自己ベストの記録再生）、風切り音 |
 
 設計書：プロジェクトファイル `ShortGames/PAPER GLIDER/10_空間演算_飛行と折り紙コア設計_v1.md`
+
+## Build & test pipeline
+
+| command | what it does |
+| --- | --- |
+| `npm run check` | typecheck → unit/physics tests (Vitest) → web build (`dist/web`) |
+| `npm run smoke` | builds the single-file `desktop/bundle.html`, opens it in headless Chromium (Playwright), throws a plane and waits for the result card |
+| `npm run build:win` | tests → web build → `bundle.html` + icon → `dotnet publish` win-x64 single exe → `dist/win-64/PaperGlider.exe` (Windows + .NET 10 SDK) |
+
+The Windows wrapper (`desktop/`) is the same WebView2 setup as RULER FLICK: the bundle is embedded in the exe and served from `https://app.paperglider.local`. F11 toggles fullscreen. Close a running `PaperGlider.exe` before rebuilding.
