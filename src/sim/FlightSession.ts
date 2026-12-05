@@ -95,6 +95,7 @@ export class FlightSession {
     this.physAcc = 0;
     this.thermalVisited.clear();
     this.thermalEntryAlt.clear();
+    this.thermalCombo = 0;
     this.landedTimer = 0;
     this.pitchInput = 0;
     this.holdPose();
