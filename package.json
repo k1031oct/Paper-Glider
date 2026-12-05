@@ -1,0 +1,24 @@
+{
+  "name": "paper-glider",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "SURREAL SCHOOL LAB - PAPER GLIDER: paper airplane distance battle driven by 4D Scale Space Engine air packets",
+  "license": "Proprietary",
+  "scripts": {
+    "dev": "vite",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@types/three": "^0.187.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^5.4.21",
+    "vitest": "^2.1.9"
+  }
+}

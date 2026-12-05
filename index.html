@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<meta name="theme-color" content="#1B2A24" />
+<title>PAPER GLIDER</title>
+<style>
+  :root {
+    --bg-primary: #1B2A24; --bg-surface: #24362F; --bg-elevated: #2F453C;
+    --text-primary: #F4F1EA; --text-secondary: #B8C4BE; --border-chalk: rgba(244,241,234,0.28);
+    --accent-primary: #F2B705; --accent-danger: #E05A47; --accent-physics: #4CC9F0; --accent-success: #52B788;
+    --mono: "JetBrains Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  html, body { margin: 0; height: 100%; background: var(--bg-primary); overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #app { position: fixed; inset: 0; }
+  canvas#world { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  canvas#overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .hud-top { position: absolute; left: 0; right: 0; top: 0; height: 48px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 12px; padding-top: env(safe-area-inset-top); background: linear-gradient(rgba(27,42,36,0.85), rgba(27,42,36,0)); color: var(--text-primary); font-family: var(--mono); pointer-events: none; }
+  .logo { font-weight: 800; letter-spacing: 0.06em; font-size: 13px; white-space: nowrap; text-shadow: 0 2px 0 rgba(0,0,0,0.4); }
+  .logo small { color: var(--text-secondary); font-weight: 400; margin-left: 6px; font-size: 11px; }
+  .meter { display: flex; align-items: baseline; gap: 14px; }
+  .dist { font-size: 28px; font-weight: 700; color: var(--accent-primary); text-shadow: 0 2px 0 rgba(0,0,0,0.4); }
+  .dist small { font-size: 14px; color: var(--text-primary); margin-left: 2px; }
+  .alt { font-size: 15px; color: var(--text-primary); }
+  .combo { display: flex; gap: 4px; min-width: 40px; }
+  .combo i { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--accent-physics); box-sizing: border-box; }
+  .combo i.on { background: var(--accent-physics); }
+  .vario { position: absolute; left: 14px; top: 50%; width: 10px; height: 34vh; transform: translateY(-50%); border: 2px solid var(--border-chalk); border-radius: 6px; pointer-events: none; }
+  .vario::after { content: ""; position: absolute; left: -6px; right: -6px; top: 50%; height: 2px; background: var(--text-secondary); }
+  .vario b { position: absolute; left: 1px; right: 1px; border-radius: 3px; background: var(--accent-physics); }
+  .dock { position: absolute; left: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; gap: 10px; }
+  .btn { width: 64px; height: 64px; border-radius: 16px; border: 2px solid var(--border-chalk); background: rgba(36,54,47,0.82); display: grid; place-items: center; cursor: pointer; padding: 0; }
+  .btn.sel { border-color: var(--accent-primary); background: rgba(47,69,60,0.95); box-shadow: 0 0 0 2px rgba(242,183,5,0.25); }
+  .btn svg { width: 46px; height: 46px; }
+  .elev { position: absolute; right: 14px; bottom: calc(18px + env(safe-area-inset-bottom)); width: 130px; height: 130px; touch-action: none; }
+  .pitch-hint { position: absolute; right: 10px; width: 46px; height: 46px; opacity: 0.0; transition: opacity 0.3s; pointer-events: none; }
+  .pitch-hint.show { opacity: 0.55; }
+  .pitch-hint.active { opacity: 1; }
+  .result { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) rotate(-1.5deg); width: min(82vw, 340px); padding: 18px 20px 16px;
+    background: #fbfaf5; color: #2a2a2a; border-radius: 6px; box-shadow: 0 10px 30px rgba(0,0,0,0.45); font-family: var(--mono); display: none;
+    background-image: repeating-linear-gradient(transparent 0 23px, rgba(76,150,200,0.25) 23px 24px); }
+  .result.show { display: block; animation: drop 0.35s ease-out; }
+  @keyframes drop { from { transform: translate(-50%, -60%) rotate(-6deg); opacity: 0; } }
+  .result .score { font-size: 46px; font-weight: 800; color: var(--accent-danger); line-height: 1.1; }
+  .result .row { display: flex; gap: 16px; font-size: 16px; margin-top: 6px; align-items: center; }
+  .result .row svg { width: 18px; height: 18px; vertical-align: -3px; }
+  .result .stamp { position: absolute; right: 12px; top: 8px; width: 92px; height: 92px; display: none; }
+  .result .stamp.show { display: block; animation: stamp 0.4s cubic-bezier(.2,1.6,.4,1); }
+  @keyframes stamp { from { transform: scale(2.2) rotate(-30deg); opacity: 0; } }
+  .result .again { margin-top: 14px; width: 100%; height: 52px; border: 2px dashed #6b6b6b; border-radius: 10px; background: transparent; display: grid; place-items: center; cursor: pointer; }
+  .result .again svg { width: 30px; height: 30px; }
+  @media (max-width: 420px) { .logo small { display: none; } .combo i { width: 10px; height: 10px; } }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="world"></canvas>
+  <canvas id="overlay"></canvas>
+  <div class="hud-top">
+    <div class="logo">PAPER GLIDER<small>03/06</small></div>
+    <div class="meter">
+      <div class="combo" id="combo"></div>
+      <div class="alt" id="alt">↑10.0</div>
+      <div class="dist" id="dist">0.0<small>m</small></div>
+    </div>
+  </div>
+  <div class="vario" id="vario"><b id="varioBar"></b></div>
+  <svg class="pitch-hint" id="hintUp" style="top: 22%" viewBox="0 0 46 46"><path d="M8 30 L23 14 L38 30" fill="none" stroke="#F4F1EA" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2 7"/></svg>
+  <svg class="pitch-hint" id="hintDown" style="bottom: 22%" viewBox="0 0 46 46"><path d="M8 16 L23 32 L38 16" fill="none" stroke="#F4F1EA" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2 7"/></svg>
+  <div class="dock" id="dock">
+    <button class="btn sel" id="pickDart" aria-label="dart">
+      <svg viewBox="0 0 46 46"><path d="M40 23 L6 12 L12 23 L6 34 Z" fill="#F4F1EA" stroke="#B8C4BE" stroke-width="1.5" stroke-linejoin="round"/><path d="M40 23 L12 23" stroke="#8a8478" stroke-width="1.5"/></svg>
+    </button>
+    <button class="btn" id="pickGlide" aria-label="glide">
+      <svg viewBox="0 0 46 46"><path d="M40 23 L30 21 L22 5 L12 7 L14 21 L6 22 L6 24 L14 25 L12 39 L22 41 L30 25 Z" fill="#F4F1EA" stroke="#B8C4BE" stroke-width="1.5" stroke-linejoin="round"/></svg>
+    </button>
+  </div>
+  <canvas class="elev" id="elev" width="260" height="260"></canvas>
+  <div class="result" id="result">
+    <svg class="stamp" id="stamp" viewBox="0 0 100 100"><path d="M50 12 C76 10 90 30 86 52 C82 76 58 90 36 84 C14 78 8 52 18 34 C26 20 42 16 56 20 C72 25 78 44 70 58 C62 72 44 74 36 64" fill="none" stroke="#E05A47" stroke-width="5" stroke-linecap="round"/></svg>
+    <div class="score" id="rScore">0</div>
+    <div class="row"><span id="rDist">0m</span><span id="rAlt">↑0m</span><span id="rCombo"></span></div>
+    <div class="row" id="rReason"></div>
+    <button class="again" id="again" aria-label="again"><svg viewBox="0 0 30 30"><path d="M24 15 A9 9 0 1 1 18 6.5" fill="none" stroke="#2a2a2a" stroke-width="3" stroke-linecap="round"/><path d="M15 3 L20 6.5 L15.5 11" fill="none" stroke="#2a2a2a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  </div>
+</div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

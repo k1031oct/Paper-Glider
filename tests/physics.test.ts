@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest';
+import { AirField } from '../src/sim/AirField';
+import { FlightSession } from '../src/sim/FlightSession';
+import { GliderBody } from '../src/sim/GliderBody';
+import { PRESETS } from '../src/sim/GliderModel';
+import { STAGE_SCHOOLYARD } from '../src/sim/Stage';
+import { qFromYawPitch, type V3 } from '../src/sim/vec';
+
+const still = (_p: V3, o: V3): V3 => {
+  o[0] = 0; o[1] = 0; o[2] = 0;
+  return o;
+};
+
+function glide(id: 'dart' | 'glide', v0: number, opts: { elevator?: number; air?: (p: V3, o: V3) => V3; start?: V3 } = {}) {
+  const b = new GliderBody(PRESETS[id]);
+  if (opts.elevator !== undefined) b.elevator = opts.elevator;
+  b.pos = opts.start ? [...opts.start] : [0, 10, 0];
+  b.quat = qFromYawPitch(0, 0);
+  b.vel = [v0, 0, 0];
+  b.frozen = false;
+  let t = 0;
+  let maxSep = 0;
+  let maxAlt = b.pos[1];
+  let tumbled = false;
+  const dt = 1 / 600;
+  while (b.pos[1] > 0 && t < 30) {
+    b.step(dt, opts.air ?? still);
+    t += dt;
+    maxSep = Math.max(maxSep, b.meanSeparation);
+    maxAlt = Math.max(maxAlt, b.pos[1]);
+    if (b.forward()[0] < -0.3) tumbled = true;
+  }
+  return { b, t, maxSep, maxAlt, tumbled };
+}
+
+describe('空気の場（4D Space Engine 粗格子＋媒質ソルバ）', () => {
+  const air = new AirField(STAGE_SCHOOLYARD);
+  air.warmUp(30);
+  it('熱源の上に上昇気流ができる', () => {
+    for (const s of STAGE_SCHOOLYARD.heatSources.filter((h) => h.kind !== 'roof')) {
+      expect(air.sample([s.pos[0], 6, s.pos[2]])[1]).toBeGreaterThan(1.2);
+    }
+  });
+  it('熱源から離れた場所では上昇気流が弱く、卓越風が吹いている', () => {
+    const u = air.sample([20, 10, -40]);
+    expect(Math.abs(u[1])).toBeLessThan(0.5);
+    expect(u[0]).toBeGreaterThan(0.3);
+  });
+  it('建物の中（固体セル）は風が 0', () => {
+    expect(Math.hypot(...air.sample([150, 5, 0]))).toBeLessThan(0.6);
+  });
+});
+
+describe('パネル空力の紙飛行機', () => {
+  it('無風なら DART も GLIDE も宙返りせずに滑空する（滑空比 2.5〜8）', () => {
+    for (const id of ['dart', 'glide'] as const) {
+      const r = glide(id, 4);
+      expect(r.tumbled).toBe(false);
+      expect(r.b.pos[0] / 10).toBeGreaterThan(2.5);
+      expect(r.b.pos[0] / 10).toBeLessThan(8);
+      expect(Math.abs(r.b.pos[2])).toBeLessThan(3);
+    }
+  });
+  it('機首を上げすぎると翼の流れが剥離する（失速）', () => {
+    const r = glide('dart', 6, { elevator: (22 * Math.PI) / 180 });
+    expect(r.maxSep).toBeGreaterThan(0.3);
+    const calm = glide('dart', 6);
+    expect(r.b.pos[0]).toBeLessThan(calm.b.pos[0]);
+  });
+  it('上昇気流の中では、無風より高く・長く浮く', () => {
+    const lift = (_p: V3, o: V3): V3 => { o[0] = 0; o[1] = 2.0; o[2] = 0; return o; };
+    const a = glide('glide', 4, { air: lift });
+    const b = glide('glide', 4);
+    expect(a.t).toBeGreaterThan(b.t * 1.5);
+  });
+  it('重心は前寄り：PLY（層の重なり）が機首に集まる', () => {
+    for (const id of ['dart', 'glide'] as const) {
+      const m = PRESETS[id];
+      const nose = m.panels.filter((p) => p.part === 'keel').sort((a, b) => b.centroid[0] - a.centroid[0])[0];
+      expect(nose.ply).toBeGreaterThan(5);
+      expect(m.mass).toBeCloseTo(0.004, 3);
+    }
+  });
+});
+
+describe('投げて飛ばす一連の流れ', () => {
+  const s = new FlightSession(STAGE_SCHOOLYARD);
+  s.air.warmUp(26);
+  s.warmUpRemaining = 0;
+  const fly = () => {
+    let n = 0;
+    while (!s.result && n < 20000) {
+      s.update(1 / 60);
+      n++;
+    }
+    return s.result!;
+  };
+  it('窓から投げると校庭に着地して点数が出る', () => {
+    s.selectPreset('dart');
+    s.setAim(0.6, (10 * Math.PI) / 180, 0);
+    expect(s.release()).toBe(true);
+    const r = fly();
+    expect(r.endReason).toBe('ground');
+    expect(r.distance).toBeGreaterThan(15);
+    expect(r.score).toBeGreaterThan(0);
+    expect(r.frames.length).toBeGreaterThan(30);
+  });
+  it('溜めずに離しても投げない', () => {
+    s.resetAim();
+    s.setAim(0, 0.2, 0);
+    expect(s.release()).toBe(false);
+    expect(s.phase).toBe('aim');
+  });
+  it('校舎に向かって投げると壁に当たって止まる', () => {
+    s.resetAim();
+    s.setAim(0.8, 0.1, 0);
+    s.body.quat = qFromYawPitch(Math.PI, 0.1);
+    s.release();
+    const r = fly();
+    expect(r.endReason).toBe('obstacle');
+  });
+});

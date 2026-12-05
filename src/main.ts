@@ -1,0 +1,277 @@
+import { Scene3D, type GfxQuality } from './render/Scene3D';
+import { FlightSession } from './sim/FlightSession';
+import type { PresetId } from './sim/GliderModel';
+import { STAGE_SCHOOLYARD } from './sim/Stage';
+import { ghostFrameAt, loadGhost, saveIfBest, type GhostRecord } from './ui/GhostStore';
+import { WindAudio } from './ui/WindAudio';
+
+const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+const stage = STAGE_SCHOOLYARD;
+const params = new URLSearchParams(location.search);
+const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+const quality: GfxQuality = (params.get('gfx') as GfxQuality | null) ?? (coarse ? 'low' : 'high');
+
+const session = new FlightSession(stage);
+const world = $<HTMLCanvasElement>('world');
+const overlay = $<HTMLCanvasElement>('overlay');
+const octx = overlay.getContext('2d')!;
+const scene = new Scene3D(world, stage, quality);
+const audio = new WindAudio();
+let ghost: GhostRecord | null = loadGhost(stage.id);
+
+// ---- レイアウト ----
+function resize(): void {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  scene.resize(w, h);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  overlay.width = Math.round(w * dpr);
+  overlay.height = Math.round(h * dpr);
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---- 機体の選択 ----
+const pick = (id: PresetId): void => {
+  session.selectPreset(id);
+  $('pickDart').classList.toggle('sel', id === 'dart');
+  $('pickGlide').classList.toggle('sel', id === 'glide');
+};
+$('pickDart').addEventListener('pointerdown', (e) => { e.stopPropagation(); pick('dart'); });
+$('pickGlide').addEventListener('pointerdown', (e) => { e.stopPropagation(); pick('glide'); });
+
+// ---- 仰角ゲージ（右下の 1/4 円、0〜90°） ----
+const elev = $<HTMLCanvasElement>('elev');
+const ectx = elev.getContext('2d')!;
+function drawElev(): void {
+  const s = elev.width;
+  ectx.clearRect(0, 0, s, s);
+  const ox = s * 0.12;
+  const oy = s * 0.88;
+  const R = s * 0.74;
+  ectx.lineCap = 'round';
+  ectx.strokeStyle = 'rgba(244,241,234,0.35)';
+  ectx.lineWidth = 6;
+  ectx.setLineDash([4, 12]);
+  ectx.beginPath();
+  ectx.arc(ox, oy, R, -Math.PI / 2, 0);
+  ectx.stroke();
+  ectx.setLineDash([]);
+  for (let d = 0; d <= 90; d += 15) {
+    const a = (-d * Math.PI) / 180;
+    ectx.strokeStyle = 'rgba(244,241,234,0.5)';
+    ectx.lineWidth = d % 45 === 0 ? 5 : 3;
+    ectx.beginPath();
+    ectx.moveTo(ox + Math.cos(a) * (R - 14), oy + Math.sin(a) * (R - 14));
+    ectx.lineTo(ox + Math.cos(a) * (R + 6), oy + Math.sin(a) * (R + 6));
+    ectx.stroke();
+  }
+  const a = -session.elevation;
+  ectx.strokeStyle = '#F2B705';
+  ectx.lineWidth = 7;
+  ectx.beginPath();
+  ectx.moveTo(ox, oy);
+  ectx.lineTo(ox + Math.cos(a) * R, oy + Math.sin(a) * R);
+  ectx.stroke();
+  ectx.fillStyle = '#F2B705';
+  ectx.beginPath();
+  ectx.arc(ox + Math.cos(a) * R, oy + Math.sin(a) * R, 16, 0, Math.PI * 2);
+  ectx.fill();
+}
+let elevDragging = false;
+const setElevFromEvent = (e: PointerEvent): void => {
+  const r = elev.getBoundingClientRect();
+  const x = e.clientX - (r.left + r.width * 0.12);
+  const y = r.top + r.height * 0.88 - e.clientY;
+  session.setAim(session.charge, Math.atan2(Math.max(0, y), Math.max(0, x)), session.yaw);
+};
+elev.addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  audio.unlock();
+  elevDragging = true;
+  elev.setPointerCapture(e.pointerId);
+  setElevFromEvent(e);
+});
+elev.addEventListener('pointermove', (e) => { if (elevDragging) setElevFromEvent(e); });
+elev.addEventListener('pointerup', () => { elevDragging = false; });
+
+// ---- 構え（引っ張って離す）と飛行中の上下 ----
+let drag: { x0: number; y0: number; x: number; y: number; id: number } | null = null;
+let pitchPointer: { id: number; up: boolean } | null = null;
+const pullRadius = (): number => Math.min(window.innerWidth, window.innerHeight) * 0.3;
+
+world.addEventListener('pointerdown', (e) => {
+  audio.unlock();
+  if (session.phase === 'aim') {
+    drag = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, id: e.pointerId };
+    world.setPointerCapture(e.pointerId);
+  } else if (session.phase === 'flight') {
+    pitchPointer = { id: e.pointerId, up: e.clientY < window.innerHeight / 2 };
+  } else if (session.result) {
+    retry();
+  }
+});
+world.addEventListener('pointermove', (e) => {
+  if (drag && e.pointerId === drag.id && session.phase === 'aim') {
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    const dx = drag.x - drag.x0;
+    const dy = drag.y - drag.y0;
+    const R = pullRadius();
+    // 下へ引くほど溜まる。左へ引くと右へ飛ぶ（パチンコと同じ）
+    const charge = Math.max(0, dy) / R;
+    session.setAim(charge, session.elevation, (dx / R) * 0.45);
+  } else if (pitchPointer && e.pointerId === pitchPointer.id) {
+    pitchPointer.up = e.clientY < window.innerHeight / 2;
+  }
+});
+const endPointer = (e: PointerEvent): void => {
+  if (drag && e.pointerId === drag.id) {
+    drag = null;
+    if (session.release()) audio.paperFlick();
+  }
+  if (pitchPointer && e.pointerId === pitchPointer.id) pitchPointer = null;
+};
+world.addEventListener('pointerup', endPointer);
+world.addEventListener('pointercancel', endPointer);
+
+const keys = new Set<string>();
+window.addEventListener('keydown', (e) => {
+  keys.add(e.key);
+  audio.unlock();
+  if (session.phase === 'aim') {
+    if (e.key === 'ArrowUp') session.setAim(session.charge, session.elevation + 0.05, session.yaw);
+    if (e.key === 'ArrowDown') session.setAim(session.charge, session.elevation - 0.05, session.yaw);
+    if (e.key === 'ArrowLeft') session.setAim(session.charge, session.elevation, session.yaw + 0.04);
+    if (e.key === 'ArrowRight') session.setAim(session.charge, session.elevation, session.yaw - 0.04);
+    if (e.key === ' ' && !e.repeat) session.setAim(0.01, session.elevation, session.yaw);
+    if (e.key === '1') pick('dart');
+    if (e.key === '2') pick('glide');
+  } else if (session.result && (e.key === ' ' || e.key === 'Enter')) {
+    retry();
+  }
+});
+window.addEventListener('keyup', (e) => {
+  keys.delete(e.key);
+  if (e.key === ' ' && session.phase === 'aim' && session.release()) audio.paperFlick();
+});
+
+function retry(): void {
+  $('result').classList.remove('show');
+  session.resetAim();
+}
+
+// ---- 描画ループ ----
+let last = performance.now();
+let resultShown = false;
+function frame(now: number): void {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+
+  if (session.phase === 'aim' && keys.has(' ')) session.setAim(Math.min(1, session.charge + dt * 0.8), session.elevation, session.yaw);
+  let pitch = 0;
+  if (pitchPointer) pitch = pitchPointer.up ? 1 : -1;
+  if (keys.has('ArrowUp') || keys.has('w')) pitch = 1;
+  if (keys.has('ArrowDown') || keys.has('s')) pitch = -1;
+  session.pitchInput = session.phase === 'flight' ? pitch : 0;
+
+  session.update(dt);
+  const gFrame = ghost && session.phase !== 'aim' ? ghostFrameAt(ghost, session.flightTime) : null;
+  scene.render(session, dt, gFrame, ghost?.presetId ?? null);
+  audio.update(session.body.airspeed, session.phase === 'flight');
+  updateHud();
+  drawOverlay(now);
+  requestAnimationFrame(frame);
+}
+
+function updateHud(): void {
+  const b = session.body;
+  $('dist').innerHTML = `${session.distance.toFixed(1)}<small>m</small>`;
+  $('alt').textContent = `↑${b.pos[1].toFixed(1)}`;
+  const vz = session.phase === 'flight' ? b.vel[1] : 0;
+  const bar = $('varioBar');
+  const k = Math.max(-1, Math.min(1, vz / 2.5));
+  bar.style.top = k >= 0 ? `${50 - k * 50}%` : '50%';
+  bar.style.height = `${Math.abs(k) * 50}%`;
+  bar.style.background = k >= 0 ? 'var(--accent-physics)' : 'var(--accent-danger)';
+  const combo = $('combo');
+  const n = stage.heatSources.length;
+  if (combo.childElementCount !== n) combo.innerHTML = '<i></i>'.repeat(n);
+  Array.from(combo.children).forEach((c, i) => c.classList.toggle('on', i < session.thermalCombo));
+
+  const aiming = session.phase === 'aim';
+  $('dock').classList.toggle('hidden', !aiming);
+  $('elev').classList.toggle('hidden', !aiming);
+  if (aiming) drawElev();
+  const flying = session.phase === 'flight';
+  $('hintUp').classList.toggle('show', flying);
+  $('hintDown').classList.toggle('show', flying);
+  $('hintUp').classList.toggle('active', flying && session.pitchInput > 0);
+  $('hintDown').classList.toggle('active', flying && session.pitchInput < 0);
+
+  if (session.result && !resultShown) {
+    resultShown = true;
+    const r = session.result;
+    const best = saveIfBest(stage.id, r);
+    if (best) ghost = loadGhost(stage.id);
+    $('rScore').textContent = String(r.score);
+    $('rDist').textContent = `${r.distance.toFixed(1)}m`;
+    $('rAlt').textContent = `↑${r.maxAltitude.toFixed(1)}m`;
+    $('rCombo').innerHTML = '◎'.repeat(r.thermalCombo);
+    $('rReason').innerHTML = r.endReason === 'obstacle'
+      ? '<svg viewBox="0 0 18 18"><path d="M3 3 L15 15 M15 3 L3 15" stroke="#E05A47" stroke-width="3" stroke-linecap="round"/></svg>'
+      : '';
+    $('stamp').classList.toggle('show', best);
+    window.setTimeout(() => $('result').classList.add('show'), 700);
+  } else if (!session.result) {
+    resultShown = false;
+  }
+}
+
+function drawOverlay(now: number): void {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  octx.clearRect(0, 0, w, h);
+  if (session.phase !== 'aim') return;
+  const R = pullRadius();
+  const cx = drag ? drag.x0 : w / 2;
+  const cy = drag ? drag.y0 : h * 0.62;
+  const level = session.powerLevel;
+  const pulse = 1 + 0.04 * Math.sin(now / 120);
+  // 同心円パワーサークル（1〜5段、黄 → 赤）
+  for (let i = 1; i <= 5; i++) {
+    const r = (R / 5) * i * 0.55 * (i <= level ? pulse : 1);
+    octx.beginPath();
+    octx.arc(cx, cy, r, 0, Math.PI * 2);
+    const on = i <= level;
+    octx.strokeStyle = on ? (level >= 5 ? '#E05A47' : '#F2B705') : 'rgba(244,241,234,0.25)';
+    octx.lineWidth = on ? 4 : 2;
+    octx.setLineDash(on ? [] : [3, 8]);
+    octx.stroke();
+  }
+  octx.setLineDash([]);
+  if (drag) {
+    octx.strokeStyle = 'rgba(244,241,234,0.6)';
+    octx.lineWidth = 3;
+    octx.setLineDash([2, 9]);
+    octx.beginPath();
+    octx.moveTo(cx, cy);
+    octx.lineTo(drag.x, drag.y);
+    octx.stroke();
+    octx.setLineDash([]);
+  } else {
+    // 指アイコンが下へ引く動きを繰り返す（文字なしの操作ガイド）
+    const t = (now / 1400) % 1;
+    const fy = cy + t * R * 0.6;
+    octx.globalAlpha = 0.8 * (1 - t);
+    octx.fillStyle = '#F4F1EA';
+    octx.beginPath();
+    octx.arc(cx, fy, 14, 0, Math.PI * 2);
+    octx.fill();
+    octx.globalAlpha = 1;
+  }
+}
+
+requestAnimationFrame(frame);
