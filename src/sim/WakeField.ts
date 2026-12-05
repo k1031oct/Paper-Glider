@@ -52,7 +52,8 @@ export class WakeField {
     if (V < 0.5 || L < 1e-5) return;
     const axis: V3 = [vel[0] / V, vel[1] / V, vel[2] / V];
     const bEff = (Math.PI / 4) * 2 * halfSpan;
-    const gamma = L / (RHO * V * bEff);
+    // 強さは現実的な範囲に抑える（再生や投擲直後の速度の乱れで暴れないように）
+    const gamma = Math.min(0.05, L / (RHO * Math.max(V, 3) * bEff));
     const lh: V3 = [lift[0] / L, lift[1] / L, lift[2] / L];
     const sink: V3 = [-lh[0], -lh[1], -lh[2]];
     const off = bEff / 2;

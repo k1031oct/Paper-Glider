@@ -73,6 +73,26 @@ stageButtons.forEach((b) => {
   });
 });
 
+// ---- 気流ビュー（投擲前）：俯瞰してステージの風・上昇気流・建物の陰を矢印で見る ----
+function setAirView(on: boolean): void {
+  if (on && session.phase !== 'aim') return;
+  scene.airView = on;
+  $('airView').classList.toggle('sel', on);
+  if (on) {
+    scene.viewYaw = 0;
+    scene.viewZoom = 1;
+  }
+}
+$('airView').addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  setAirView(!scene.airView);
+});
+let viewDrag: { x: number; y: number; id: number } | null = null;
+window.addEventListener('wheel', (e) => {
+  if (!scene.airView) return;
+  scene.viewZoom = Math.max(0.35, Math.min(1.8, scene.viewZoom * Math.exp(e.deltaY * 0.001)));
+}, { passive: true });
+
 // ---- 機体の選択 ----
 const pick = (id: PresetId): void => {
   session.selectPreset(id);
@@ -144,6 +164,11 @@ const pullRadius = (): number => Math.min(window.innerWidth, window.innerHeight)
 
 world.addEventListener('pointerdown', (e) => {
   audio.unlock();
+  if (scene.airView && session.phase === 'aim') {
+    viewDrag = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    world.setPointerCapture(e.pointerId);
+    return;
+  }
   if (session.phase === 'aim') {
     drag = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, id: e.pointerId };
     world.setPointerCapture(e.pointerId);
@@ -154,6 +179,13 @@ world.addEventListener('pointerdown', (e) => {
   }
 });
 world.addEventListener('pointermove', (e) => {
+  if (viewDrag && e.pointerId === viewDrag.id) {
+    scene.viewYaw += ((e.clientX - viewDrag.x) / window.innerWidth) * Math.PI;
+    scene.viewZoom = Math.max(0.35, Math.min(1.8, scene.viewZoom * Math.exp(((e.clientY - viewDrag.y) / window.innerHeight) * 1.5)));
+    viewDrag.x = e.clientX;
+    viewDrag.y = e.clientY;
+    return;
+  }
   if (drag && e.pointerId === drag.id && session.phase === 'aim') {
     drag.x = e.clientX;
     drag.y = e.clientY;
@@ -168,6 +200,7 @@ world.addEventListener('pointermove', (e) => {
   }
 });
 const endPointer = (e: PointerEvent): void => {
+  if (viewDrag && e.pointerId === viewDrag.id) viewDrag = null;
   if (drag && e.pointerId === drag.id) {
     drag = null;
     if (session.release()) audio.paperFlick();
@@ -181,7 +214,15 @@ const keys = new Set<string>();
 window.addEventListener('keydown', (e) => {
   keys.add(e.key);
   audio.unlock();
-  if (session.phase === 'aim') {
+  if ((e.key === 'v' || e.key === 'V') && !e.repeat && session.phase === 'aim') setAirView(!scene.airView);
+  if (session.phase === 'aim' && (e.key === '1' || e.key === '2' || e.key === '3')) switchStage(STAGES[Number(e.key) - 1]);
+  if (session.phase === 'aim' && scene.airView) {
+    if (e.key === 'ArrowLeft') scene.viewYaw -= 0.1;
+    if (e.key === 'ArrowRight') scene.viewYaw += 0.1;
+    if (e.key === 'ArrowUp') scene.viewZoom = Math.max(0.35, scene.viewZoom * 0.9);
+    if (e.key === 'ArrowDown') scene.viewZoom = Math.min(1.8, scene.viewZoom * 1.1);
+    if (e.key === ' ') spaceLocked = true;
+  } else if (session.phase === 'aim') {
     if (e.key === 'ArrowUp') session.setAim(session.charge, session.elevation + 0.05, session.yaw);
     if (e.key === 'ArrowDown') session.setAim(session.charge, session.elevation - 0.05, session.yaw);
     if (e.key === 'ArrowLeft') session.setAim(session.charge, session.elevation, session.yaw + 0.04);
@@ -189,7 +230,6 @@ window.addEventListener('keydown', (e) => {
     if (e.key === ' ' && !e.repeat && !spaceLocked) session.setAim(0.01, session.elevation, session.yaw);
     if (e.key === 'd') pick('dart');
     if (e.key === 'g') pick('glide');
-    if (e.key === '1' || e.key === '2' || e.key === '3') switchStage(STAGES[Number(e.key) - 1]);
   } else if (resultVisible() && (e.key === ' ' || e.key === 'Enter') && !e.repeat) {
     retry();
     // リトライに使ったスペースを押したままでも溜めが始まらないよう、離すまで無視する
@@ -376,10 +416,13 @@ function updateHud(): void {
   Array.from(combo.children).forEach((c, i) => c.classList.toggle('on', i < session.thermalCombo));
 
   const aiming = session.phase === 'aim';
-  $('dock').classList.toggle('hidden', !aiming);
+  const viewing = aiming && scene.airView;
+  $('dock').classList.toggle('hidden', !aiming || viewing);
+  $('airView').classList.toggle('hidden', !aiming);
+  $('airLegend').classList.toggle('show', viewing || (!!session.replayFrames && !aiming));
   $('stages').classList.toggle('hidden', !aiming);
-  $('elev').classList.toggle('hidden', !aiming);
-  if (aiming) drawElev();
+  $('elev').classList.toggle('hidden', !aiming || viewing);
+  if (aiming && !viewing) drawElev();
   const flying = session.phase === 'flight';
   $('hintUp').classList.toggle('show', flying);
   $('hintDown').classList.toggle('show', flying);
@@ -417,7 +460,7 @@ function drawOverlay(now: number): void {
   const w = window.innerWidth;
   const h = window.innerHeight;
   octx.clearRect(0, 0, w, h);
-  if (session.phase !== 'aim') return;
+  if (session.phase !== 'aim' || scene.airView) return;
   const R = pullRadius();
   const cx = drag ? drag.x0 : w / 2;
   const cy = drag ? drag.y0 : h * 0.62;

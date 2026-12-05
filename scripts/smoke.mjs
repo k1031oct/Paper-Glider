@@ -33,6 +33,16 @@ const throwByDrag = async () => {
 };
 const fail = (msg) => { problems.push(msg); };
 
+// air view: V toggles the overview; dragging orbits and must not throw
+await page.keyboard.press('v');
+await page.waitForTimeout(600);
+if (!(await page.evaluate(() => document.getElementById('dock').classList.contains('hidden')))) fail('air view: aiming dock still shown');
+await throwByDrag();
+await page.waitForTimeout(600);
+if (!(await page.textContent('#dist')).startsWith('0.0')) fail('air view: drag threw the plane');
+await page.keyboard.press('v');
+await page.waitForTimeout(300);
+
 // 1st throw -> result card
 await throwByDrag();
 if (!(await waitResult())) fail('1st throw: result card did not appear');
