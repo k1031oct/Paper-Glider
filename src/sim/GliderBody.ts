@@ -10,7 +10,7 @@ export const GRAVITY_Y = -9.8;
 export const STALL_START = (12 * Math.PI) / 180;
 export const STALL_WIDTH = (8 * Math.PI) / 180;
 /** 摩擦抗力係数（両面） */
-export const SKIN_FRICTION = 0.03;
+export const SKIN_FRICTION = 0.015;
 
 export type AirSampler = (p: V3, out: V3) => V3;
 
@@ -33,6 +33,10 @@ export interface ExternalPulse {
  * 揚力と抗力を別の式で書かず、パネルの向きと相対風だけで法線力が決まるので、
  * 上反角の横安定・キールの方向安定・重心位置による縦安定・失速時の機首下げが形から出る。
  */
+/** ヒンジが押し戻され始める速度² と、効きが半分になる追加の速度²（m²/s²） */
+const HINGE_FREE_V2 = 30;
+const HINGE_FLEX_V2 = 25;
+
 export class GliderBody {
   public pos: V3 = [0, 0, 0];
   public vel: V3 = [0, 0, 0];
@@ -41,6 +45,14 @@ export class GliderBody {
   public omega: V3 = [0, 0, 0];
   /** エレベーター角（後縁上げが正、rad） */
   public elevator = 0;
+  /**
+   * 紙の折り目ヒンジは柔らかいので、速いと風圧でエレベーターが押し戻されて平らに近づく。
+   * 巡航速度（〜5.5 m/s）まではほぼ指令どおり、強く投げた直後は効きが弱まり、急な宙返りを防ぐ。
+   */
+  public effectiveElevator(): number {
+    const v2 = this.airspeed * this.airspeed;
+    return this.elevator / (1 + Math.max(0, v2 - HINGE_FREE_V2) / HINGE_FLEX_V2);
+  }
   public frozen = true;
   public readonly panelStates: PanelState[];
   public readonly pulses: ExternalPulse[] = [];
@@ -61,7 +73,7 @@ export class GliderBody {
   public panelGeometry(p: AeroPanel): { c: V3; n: V3; d: V3 } {
     if (!p.hinge || p.part !== 'elevator') return { c: p.centroid, n: p.normal, d: p.chordDir };
     // 後縁上げ（elevator > 0）は、翼幅軸まわりに -elevator 回す
-    const q = qFromAxisAngle(p.hinge.axis, -this.elevator);
+    const q = qFromAxisAngle(p.hinge.axis, -this.effectiveElevator());
     const c = add(p.hinge.point, qRotate(q, sub(p.centroid, p.hinge.point)));
     return { c, n: qRotate(q, p.normal), d: qRotate(q, p.chordDir) };
   }

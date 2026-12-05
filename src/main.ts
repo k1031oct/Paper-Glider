@@ -109,7 +109,7 @@ world.addEventListener('pointerdown', (e) => {
     world.setPointerCapture(e.pointerId);
   } else if (session.phase === 'flight') {
     pitchPointer = { id: e.pointerId, up: e.clientY < window.innerHeight / 2 };
-  } else if (session.result) {
+  } else if (resultVisible()) {
     retry();
   }
 });
@@ -146,20 +146,41 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') session.setAim(session.charge, session.elevation - 0.05, session.yaw);
     if (e.key === 'ArrowLeft') session.setAim(session.charge, session.elevation, session.yaw + 0.04);
     if (e.key === 'ArrowRight') session.setAim(session.charge, session.elevation, session.yaw - 0.04);
-    if (e.key === ' ' && !e.repeat) session.setAim(0.01, session.elevation, session.yaw);
+    if (e.key === ' ' && !e.repeat && !spaceLocked) session.setAim(0.01, session.elevation, session.yaw);
     if (e.key === '1') pick('dart');
     if (e.key === '2') pick('glide');
-  } else if (session.result && (e.key === ' ' || e.key === 'Enter')) {
+  } else if (resultVisible() && (e.key === ' ' || e.key === 'Enter') && !e.repeat) {
     retry();
+    // リトライに使ったスペースを押したままでも溜めが始まらないよう、離すまで無視する
+    if (e.key === ' ') spaceLocked = true;
   }
 });
 window.addEventListener('keyup', (e) => {
   keys.delete(e.key);
-  if (e.key === ' ' && session.phase === 'aim' && session.release()) audio.paperFlick();
+  if (e.key === ' ') {
+    if (spaceLocked) spaceLocked = false;
+    else if (session.phase === 'aim' && session.release()) audio.paperFlick();
+  }
 });
 
+// ---- 結果カード → もう一回 ----
+let spaceLocked = false;
+let resultTimer: number | undefined;
+const resultVisible = (): boolean => $('result').classList.contains('show');
+const onAgain = (e: Event): void => {
+  e.preventDefault();
+  e.stopPropagation();
+  if (resultVisible()) retry();
+};
+$('result').addEventListener('pointerdown', onAgain);
+
 function retry(): void {
+  window.clearTimeout(resultTimer);
+  resultTimer = undefined;
   $('result').classList.remove('show');
+  $('stamp').classList.remove('show');
+  drag = null;
+  pitchPointer = null;
   session.resetAim();
 }
 
@@ -170,7 +191,7 @@ function frame(now: number): void {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
 
-  if (session.phase === 'aim' && keys.has(' ')) session.setAim(Math.min(1, session.charge + dt * 0.8), session.elevation, session.yaw);
+  if (session.phase === 'aim' && keys.has(' ') && !spaceLocked) session.setAim(Math.min(1, session.charge + dt * 0.8), session.elevation, session.yaw);
   let pitch = 0;
   if (pitchPointer) pitch = pitchPointer.up ? 1 : -1;
   if (keys.has('ArrowUp') || keys.has('w')) pitch = 1;
@@ -224,7 +245,12 @@ function updateHud(): void {
       ? '<svg viewBox="0 0 18 18"><path d="M3 3 L15 15 M15 3 L3 15" stroke="#E05A47" stroke-width="3" stroke-linecap="round"/></svg>'
       : '';
     $('stamp').classList.toggle('show', best);
-    window.setTimeout(() => $('result').classList.add('show'), 700);
+    window.clearTimeout(resultTimer);
+    resultTimer = window.setTimeout(() => {
+      resultTimer = undefined;
+      // 待っている間にリトライ済みなら出さない
+      if (session.result === r) $('result').classList.add('show');
+    }, 700);
   } else if (!session.result) {
     resultShown = false;
   }
@@ -275,3 +301,6 @@ function drawOverlay(now: number): void {
 }
 
 requestAnimationFrame(frame);
+
+// テスト用フック（?debug のときだけ）
+if (params.has('debug')) (window as unknown as { __pg: unknown }).__pg = { session, scene };

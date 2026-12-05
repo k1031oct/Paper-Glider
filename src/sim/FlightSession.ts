@@ -95,6 +95,7 @@ export class FlightSession {
     this.physAcc = 0;
     this.thermalVisited.clear();
     this.thermalEntryAlt.clear();
+    this.thermalCombo = 0;
     this.landedTimer = 0;
     this.pitchInput = 0;
     this.holdPose();
@@ -130,7 +131,7 @@ export class FlightSession {
     const dir = qRotate(b.quat, [1, 0, 0]);
     // 運動量 J = m v を PULSE_TIME かけて受け渡す。手の支えで重力を打ち消す分も足す
     const force = add(scale(dir, (b.model.mass * v) / PULSE_TIME), [0, b.model.mass * 9.8, 0]);
-    b.pulses.push({ force, point: b.model.gripPoint, remaining: PULSE_TIME });
+    b.pulses.push({ force, point: [0, 0, 0], remaining: PULSE_TIME });
     b.frozen = false;
     b.elevator = b.model.elevatorTrim;
     this.phase = 'flight';

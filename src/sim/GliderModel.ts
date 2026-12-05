@@ -229,7 +229,7 @@ const DART: PresetSpec = {
     if (part === 'keel') return 2 + 30 * nose * nose * nose;
     return 1 + 22 * Math.exp(-Math.abs(z) / 0.05) * nose * nose * nose;
   },
-  elevatorTrimDeg: 6,
+  elevatorTrimDeg: 3,
 };
 
 /** グライダー型：幅広でまっすぐな翼（ゆっくり長く浮く） */
@@ -246,7 +246,7 @@ const GLIDE: PresetSpec = {
     if (part === 'keel') return 2 + 60 * nose * nose * nose * nose;
     return 1 + 30 * Math.exp(-Math.abs(z) / 0.05) * nose * nose * nose * nose;
   },
-  elevatorTrimDeg: 6,
+  elevatorTrimDeg: 3,
 };
 
 export const PRESETS = {

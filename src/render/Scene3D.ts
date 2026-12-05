@@ -154,6 +154,10 @@ export class Scene3D {
     return y;
   }
 
+  private readonly chaseDir = new THREE.Vector3(1, 0, 0);
+  private chaseLift = 0;
+  private chaseBlend = 0;
+
   private updateCamera(s: FlightSession, dt: number): void {
     const b = s.body;
     const k = 1 - Math.exp(-dt * (s.phase === 'flight' ? 7 : 2.5));
@@ -167,16 +171,28 @@ export class Scene3D {
       const fz = -Math.sin(s.yaw);
       look.set(l[0] + fx * 12, l[1] - 1.2 + Math.sin(s.elevation) * 4, l[2] + fz * 12);
       this.orbit = 0;
+      this.chaseBlend = 0;
+      this.chaseDir.set(fx, 0, fz);
+      this.chaseLift = l[1] + 0.22;
       this.camPos.copy(target);
       this.camLook.copy(look);
     } else if (s.phase === 'flight') {
+      // 位置は機体に固定し（速いと置いていかれないように）、向きだけをなめらかに追う
       const v = b.vel;
       const hv = Math.hypot(v[0], v[2]);
-      const dir = hv > 0.3 ? new THREE.Vector3(v[0] / hv, 0, v[2] / hv) : new THREE.Vector3(1, 0, 0);
-      target.set(b.pos[0] - dir.x * 0.85, b.pos[1] + 0.24, b.pos[2] - dir.z * 0.85);
+      if (hv > 0.3) {
+        this.chaseDir.lerp(new THREE.Vector3(v[0] / hv, 0, v[2] / hv), 1 - Math.exp(-dt * 4));
+        this.chaseDir.normalize();
+      }
+      const dir = this.chaseDir;
+      this.chaseLift += (b.pos[1] + 0.22 - this.chaseLift) * (1 - Math.exp(-dt * 6));
+      target.set(b.pos[0] - dir.x * 0.8, this.chaseLift, b.pos[2] - dir.z * 0.8);
       look.set(b.pos[0] + dir.x * 2.0, b.pos[1] - 0.05, b.pos[2] + dir.z * 2.0);
-      this.camPos.lerp(target, k);
-      this.camLook.lerp(look, k);
+      // 構えからの切り替え直後だけ短く寄せる
+      this.chaseBlend = Math.min(1, this.chaseBlend + dt * 2.5);
+      const kk = this.chaseBlend >= 1 ? 1 : k;
+      this.camPos.lerp(target, kk);
+      this.camLook.lerp(look, kk);
     } else {
       this.orbit += dt * 0.35;
       target.set(b.pos[0] - Math.cos(this.orbit) * 2.6, b.pos[1] + 1.2, b.pos[2] + Math.sin(this.orbit) * 2.6);
