@@ -1,1 +1,36 @@
-# Paper-Glider
+# PAPER GLIDER（SURREAL SCHOOL LAB 03/06）
+
+教室の窓から紙飛行機を投げ、校庭の上昇気流をつないで飛距離を競うゲーム。
+飛び方は **4D Scale Space Engine の空間パケット格子（空気の流れ）** から計算する。
+
+## 動かし方
+
+```bash
+npm install
+npm run dev        # 開発サーバー
+npm test           # 物理の自動テスト（Vitest）
+npm run build      # dist/web へビルド
+```
+
+`?gfx=low` で軽量グラフィック（スマホは自動で low）。
+
+## 操作（文字なし UI）
+
+- 構え：画面を下へ引くとパワーサークル（1〜5段）が溜まる。左右に引くと向き。右下の弧で仰角 0〜90°。離すと投げる
+- 飛行：画面の上半分を押すと機首上げ、下半分で機首下げ（後縁のエレベーター折り目を曲げる）
+- 左下：機体の選択（DART / GLIDE）
+- キーボード：Space 長押しで溜めて離す、↑↓ で仰角・機首、←→ で向き、1/2 で機体
+
+## 構成
+
+| 場所 | 中身 |
+| :-- | :-- |
+| `src/engine/` | 4D_SpaceEngine @ abfc0a9 からのコピー（`SpacePacketGrid`, `MediumFluxSolver`, 型の一部）。以後このリポジトリで独立に改造する |
+| `src/sim/AirField.ts` | 校庭の粗格子（48×20×24, 8m）。熱源 → U_vib → 密度差浮力（エンジン）＋ 粘性・卓越風への緩和・圧力投影・固体セル（追加） |
+| `src/sim/GliderModel.ts` | 機体＝空力パネルの集まり。PLY（層の重なり）から質量・重心・慣性を出す。DART / GLIDE プリセット |
+| `src/sim/GliderBody.ts` | 6自由度の剛体。パネルごとに格子の風をサンプルし、付着流/剥離流ブレンドの法線力で揚力・抗力・失速を出す |
+| `src/sim/FlightSession.ts` | 構え→投擲パルス→飛行→着地、スコア、記録 |
+| `src/render/` | Three.js 3D 表示（肩越し→チェイスカメラ、チョーク粉で気流を見せる、サーマルの輪） |
+| `src/ui/` | ゴースト（自己ベストの記録再生）、風切り音 |
+
+設計書：プロジェクトファイル `ShortGames/PAPER GLIDER/10_空間演算_飛行と折り紙コア設計_v1.md`
