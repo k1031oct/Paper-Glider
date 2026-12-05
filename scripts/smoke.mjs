@@ -10,8 +10,12 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const target = process.argv[2] ?? path.join(rootDir, 'desktop', 'bundle.html');
 
 const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader'] });
-const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+const ctx = await browser.newContext({ viewport: { width: 1280, height: 760 }, acceptDownloads: true });
+await ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
+const page = await ctx.newPage();
+page.on('dialog', (d) => { problems.push(`unexpected dialog: ${d.message()}`); void d.dismiss(); });
 const errors = [];
+const problems = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 await page.goto(pathToFileURL(target).href);
@@ -28,7 +32,6 @@ const throwByDrag = async () => {
   await page.mouse.up();
 };
 const fail = (msg) => { problems.push(msg); };
-const problems = [];
 
 // 1st throw -> result card
 await throwByDrag();
@@ -55,6 +58,33 @@ await page.waitForTimeout(500);
 if (await resultShown()) fail('space retry: result card still shown');
 const d3 = await page.textContent('#dist');
 if (!d3.startsWith('0.0')) fail(`space retry: plane was thrown by itself (dist ${d3})`);
+
+// replay link + GIF from the 2nd result is not possible after Space retry, so throw once more
+await throwByDrag();
+if (!(await waitResult())) fail('3rd throw: result card did not appear');
+await page.click('#share');
+await page.waitForTimeout(500);
+const url = await page.evaluate(() => navigator.clipboard.readText()).catch(() => '');
+if (!/#r=[uz][A-Za-z0-9_-]+$/.test(url)) fail(`share: no replay URL on clipboard (${url.slice(0, 60)})`);
+const download = page.waitForEvent('download', { timeout: 240000 }).catch(() => null);
+await page.click('#gif');
+const gif = await download;
+if (!gif) fail('gif: no download');
+else {
+  const gifPath = path.join(rootDir, 'dist', 'smoke.gif');
+  await gif.saveAs(gifPath);
+  const head = (await import('node:fs')).readFileSync(gifPath).subarray(0, 6).toString('latin1');
+  if (head !== 'GIF89a') fail('gif: not a GIF89a file');
+}
+// open the replay URL in a fresh page: it should play back and show the same score
+await page.close();
+const p2 = await ctx.newPage();
+p2.on('pageerror', (e) => errors.push(String(e)));
+if (url) {
+  await p2.goto(url);
+  const ok = await p2.waitForFunction(() => document.getElementById('result').classList.contains('show'), null, { timeout: 120000 }).then(() => true, () => false);
+  if (!ok) fail('replay URL: playback did not finish');
+}
 
 await browser.close();
 

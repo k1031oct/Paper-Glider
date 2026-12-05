@@ -48,6 +48,10 @@ export class FlightSession {
   /** 直近の後流の速度（左翼・中心・右翼、世界座標） */
   public readonly wakeAt: [V3, V3, V3] = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
   private wakeAcc = 0;
+  /** リプレイ再生中の軌跡（物理を回さず、記録どおりに動かす） */
+  public replayFrames: readonly FlightFrame[] | null = null;
+  public replaySpeed = 1;
+  private replayStats: Omit<FlightResult, 'frames' | 'presetId' | 'endReason'> | null = null;
   public phase: Phase = 'aim';
   public presetId: PresetId = 'dart';
   public body: GliderBody;
@@ -90,12 +94,13 @@ export class FlightSession {
   }
 
   public selectPreset(id: PresetId): void {
-    if (this.phase === 'flight') return;
+    if (this.phase === 'flight' && !this.replayFrames) return;
     this.presetId = id;
     this.resetAim();
   }
 
   public resetAim(): void {
+    this.stopReplay();
     this.phase = 'aim';
     this.body = new GliderBody(PRESETS[this.presetId]);
     this.body.frozen = true;
@@ -169,6 +174,10 @@ export class FlightSession {
       this.air.step(AIR_TICK);
     }
     if (this.phase === 'aim') return;
+    if (this.replayFrames) {
+      this.updateReplay(dt);
+      return;
+    }
 
     const b = this.body;
     if (this.phase === 'flight') {
@@ -218,6 +227,57 @@ export class FlightSession {
     } else if (this.phase === 'landed' && !this.result) {
       this.landedTimer += dt;
       if (this.landedTimer > 0.6 || Math.hypot(...b.vel) < 0.05) this.finishResult();
+    }
+  }
+
+  /** 記録した軌跡を再生する（リプレイURL・GIF 用）。終わると結果カード用の result が入る */
+  public startReplay(presetId: PresetId, frames: readonly FlightFrame[], stats: Omit<FlightResult, 'frames' | 'presetId' | 'endReason'>, speed = 1): void {
+    if (frames.length < 2) return;
+    this.selectPreset(presetId);
+    this.replayFrames = frames;
+    this.replayStats = stats;
+    this.replaySpeed = speed;
+    this.phase = 'flight';
+    this.flightTime = 0;
+    this.applyReplayFrame(0);
+  }
+
+  public stopReplay(): void {
+    this.replayFrames = null;
+    this.replayStats = null;
+    this.replaySpeed = 1;
+  }
+
+  private applyReplayFrame(_dt: number): void {
+    const fr = this.replayFrames;
+    if (!fr) return;
+    const b = this.body;
+    const f = framesAt(fr, this.flightTime);
+    if (!f) return;
+    const prev = framesAt(fr, Math.max(0, this.flightTime - 0.05));
+    if (prev && this.flightTime > 0.05) b.vel = scale(sub(f.pos, prev.pos), 1 / 0.05);
+    b.pos = [...f.pos];
+    b.quat = [...f.quat];
+    b.elevator = f.elevator;
+    b.frozen = true;
+    b.lastAeroForce = scale(qRotate(b.quat, [0, 1, 0]), b.model.mass * 9.8);
+    this.maxAltitude = Math.max(this.maxAltitude, b.pos[1]);
+  }
+
+  private updateReplay(dt: number): void {
+    const fr = this.replayFrames!;
+    const last = fr[fr.length - 1];
+    if (this.phase === 'flight') {
+      this.flightTime = Math.min(last.t, this.flightTime + dt * this.replaySpeed);
+      this.applyReplayFrame(dt * this.replaySpeed);
+      this.updateWake(dt * this.replaySpeed);
+      if (this.flightTime >= last.t) {
+        this.phase = 'landed';
+        this.body.vel = [0, 0, 0];
+        const st = this.replayStats!;
+        this.thermalCombo = st.thermalCombo;
+        this.result = { ...st, endReason: 'ground', presetId: this.presetId, frames: fr };
+      }
     }
   }
 

@@ -44,3 +44,9 @@ npm run build      # dist/web へビルド
 | `npm run build:win` | tests → web build → `bundle.html` + icon → `dotnet publish` win-x64 single exe → `dist/win-64/PaperGlider.exe` (Windows + .NET 10 SDK) |
 
 The Windows wrapper (`desktop/`) is the same WebView2 setup as RULER FLICK: the bundle is embedded in the exe and served from `https://app.paperglider.local`. F11 toggles fullscreen. Close a running `PaperGlider.exe` before rebuilding.
+
+## Stages & sharing (web trial)
+
+- Stage 1 classroom window → schoolyard, stage 2 schoolyard podium (low, thermals needed), stage 3 gym roof → shopping street. Buttons at the top while aiming, keys 1/2/3, or `?stage=N`.
+- Wingtip vortices: every plane (and the ghost) leaves two vortex lines; directly behind sinks, just outside the tips lifts.
+- Result card: link button copies a replay URL (`#r=…`, no server); opening it, or pasting it into the game, plays it back and then lets you race it as a ghost. Film button records a GIF of the last flight (1.5× speed, 10 fps).

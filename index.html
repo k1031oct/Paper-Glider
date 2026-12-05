@@ -51,6 +51,14 @@
   @keyframes stamp { from { transform: scale(2.2) rotate(-30deg); opacity: 0; } }
   .result .again { margin-top: 14px; width: 100%; height: 52px; border: 2px dashed #6b6b6b; border-radius: 10px; background: transparent; display: grid; place-items: center; cursor: pointer; }
   .result .again svg { width: 30px; height: 30px; }
+  .result .tools { display: flex; gap: 10px; margin-top: 10px; }
+  .result .tool { flex: 1; height: 44px; border: 2px dashed #9a9a9a; border-radius: 10px; background: transparent; display: grid; place-items: center; cursor: pointer; position: relative; }
+  .result .tool svg { width: 26px; height: 26px; }
+  .result .tool.done { border-color: #3a9a5a; border-style: solid; }
+  .result .tool.busy { opacity: 0.5; pointer-events: none; }
+  .rec { position: absolute; right: 14px; top: calc(56px + env(safe-area-inset-top)); width: 14px; height: 14px; border-radius: 50%; background: var(--accent-danger); display: none; animation: blink 1s steps(2) infinite; }
+  .rec.show { display: block; }
+  @keyframes blink { 50% { opacity: 0.2; } }
   .stages { position: absolute; left: 50%; top: calc(56px + env(safe-area-inset-top)); transform: translateX(-50%); display: flex; gap: 8px; }
   .stages.hidden, .dock.hidden { display: none; }
   .stg { width: 52px; height: 44px; border-radius: 12px; border: 2px solid var(--border-chalk); background: rgba(36,54,47,0.82); display: grid; place-items: center; cursor: pointer; padding: 0; position: relative; }
@@ -97,7 +105,12 @@
     <div class="row"><span id="rDist">0m</span><span id="rAlt">↑0m</span><span id="rCombo"></span></div>
     <div class="row" id="rReason"></div>
     <button class="again" id="again" aria-label="again"><svg viewBox="0 0 30 30"><path d="M24 15 A9 9 0 1 1 18 6.5" fill="none" stroke="#2a2a2a" stroke-width="3" stroke-linecap="round"/><path d="M15 3 L20 6.5 L15.5 11" fill="none" stroke="#2a2a2a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <div class="tools">
+      <button class="tool" id="share" aria-label="replay link"><svg viewBox="0 0 26 26"><path d="M11 15 L15 11" stroke="#2a2a2a" stroke-width="2.4" stroke-linecap="round"/><path d="M9.5 12.5 L6.5 15.5 A3.5 3.5 0 0 0 11.5 20.5 L14.5 17.5" fill="none" stroke="#2a2a2a" stroke-width="2.4" stroke-linecap="round"/><path d="M16.5 13.5 L19.5 10.5 A3.5 3.5 0 0 0 14.5 5.5 L11.5 8.5" fill="none" stroke="#2a2a2a" stroke-width="2.4" stroke-linecap="round"/></svg></button>
+      <button class="tool" id="gif" aria-label="gif"><svg viewBox="0 0 26 26"><rect x="3" y="6" width="20" height="14" rx="2" fill="none" stroke="#2a2a2a" stroke-width="2.2"/><path d="M3 10 H23 M3 16 H23" stroke="#2a2a2a" stroke-width="1.4" stroke-dasharray="2 2.5"/><path d="M11 10.5 L16 13 L11 15.5 Z" fill="#E05A47"/></svg></button>
+    </div>
   </div>
+  <div class="rec" id="rec"></div>
 </div>
 <script type="module" src="/src/main.ts"></script>
 </body>
