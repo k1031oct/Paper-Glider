@@ -1,6 +1,6 @@
 import { Scene3D, type GfxQuality } from './render/Scene3D';
 import { FlightSession } from './sim/FlightSession';
-import type { PresetId } from './sim/GliderModel';
+import { PRESETS, PRESET_IDS, type GliderAeroModel, type PresetId } from './sim/GliderModel';
 import { STAGES, type StageSpec } from './sim/Stage';
 import { ghostFrameAt, loadGhost, saveIfBest, type GhostRecord } from './ui/GhostStore';
 import { WindAudio } from './ui/WindAudio';
@@ -94,13 +94,56 @@ window.addEventListener('wheel', (e) => {
 }, { passive: true });
 
 // ---- 機体の選択 ----
-const pick = (id: PresetId): void => {
-  session.selectPreset(id);
-  $('pickDart').classList.toggle('sel', id === 'dart');
-  $('pickGlide').classList.toggle('sel', id === 'glide');
+/** 形の名前と、形から出る飛び方の特徴（数値は機体の面から計算） */
+const PLANE_INFO: Record<PresetId, { name: string; key: string; note: string }> = {
+  dart: { name: 'DART', key: 'd', note: 'まっすぐ・標準' },
+  glide: { name: 'GLIDE', key: 'g', note: '細長い翼で長く浮く' },
+  jet: { name: 'JET', key: 'j', note: '速い・横風でもぶれない' },
+  lock: { name: 'LOCK', key: 'l', note: '素直で扱いやすい' },
+  squid: { name: 'SQUID', key: 's', note: '広い翼でふわっと・風に流される' },
+  hawk: { name: 'HAWK', key: 'h', note: '翼端の板で横風に強い' },
+  bat: { name: 'BAT', key: 'b', note: '下反角・横風でくるりと曲がる' },
 };
-$('pickDart').addEventListener('pointerdown', (e) => { e.stopPropagation(); pick('dart'); });
-$('pickGlide').addEventListener('pointerdown', (e) => { e.stopPropagation(); pick('glide'); });
+
+/** 真上から見た機体のシルエット（空力パネルそのものを描く） */
+function planeIcon(m: GliderAeroModel): string {
+  const pts = m.panels.flatMap((p) => p.polygon);
+  const xs = pts.map((v) => v[0]);
+  const cx = (Math.max(...xs) + Math.min(...xs)) / 2;
+  const k = 40 / Math.max(Math.max(...xs) - Math.min(...xs), m.span + 0.04);
+  const P = (v: readonly number[]): string => `${(23 + (v[0] - cx) * k).toFixed(1)},${(23 + v[2] * k).toFixed(1)}`;
+  const fill: Record<string, string> = { wing: '#F4F1EA', elevator: '#d9d3c4', keel: '#8a8478', winglet: '#4CC9F0' };
+  const order = ['keel', 'wing', 'elevator', 'winglet'];
+  return `<svg viewBox="0 0 46 46">${[...m.panels].sort((a, b) => order.indexOf(a.part) - order.indexOf(b.part)).map((p) =>
+    `<polygon points="${p.polygon.map(P).join(' ')}" fill="${fill[p.part]}" stroke="#B8C4BE" stroke-width="0.6" stroke-linejoin="round"/>`).join('')}</svg>`;
+}
+
+const planeBtns = new Map<PresetId, HTMLButtonElement>();
+for (const id of PRESET_IDS) {
+  const b = document.createElement('button');
+  b.className = 'btn';
+  b.id = `pick-${id}`;
+  b.setAttribute('aria-label', id);
+  b.innerHTML = planeIcon(PRESETS[id]);
+  b.addEventListener('pointerdown', (e) => { e.stopPropagation(); pick(id); });
+  $('planes').appendChild(b);
+  planeBtns.set(id, b);
+}
+let shownPreset: PresetId | null = null;
+function pick(id: PresetId): void {
+  session.selectPreset(id);
+  showPick(id);
+}
+/** リプレイ読み込みやステージ切り替えで機体が変わったときにも表示を合わせる */
+function showPick(id: PresetId): void {
+  shownPreset = id;
+  for (const [k, b] of planeBtns) b.classList.toggle('sel', k === id);
+  const m = PRESETS[id];
+  const wingArea = (m.span * m.span) / m.aspectRatio;
+  const info = PLANE_INFO[id];
+  $('planeInfo').innerHTML = `<b>${info.name}</b>${info.note}<small>幅${(m.span * 100).toFixed(0)}cm 翼面積${(wingArea * 1e4).toFixed(0)}cm²</small>`;
+}
+pick(session.presetId);
 
 // ---- 仰角ゲージ（右下の 1/4 円、0〜90°） ----
 const elev = $<HTMLCanvasElement>('elev');
@@ -228,8 +271,8 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowLeft') session.setAim(session.charge, session.elevation, session.yaw + 0.04);
     if (e.key === 'ArrowRight') session.setAim(session.charge, session.elevation, session.yaw - 0.04);
     if (e.key === ' ' && !e.repeat && !spaceLocked) session.setAim(0.01, session.elevation, session.yaw);
-    if (e.key === 'd') pick('dart');
-    if (e.key === 'g') pick('glide');
+    const byKey = PRESET_IDS.find((id) => PLANE_INFO[id].key === e.key);
+    if (byKey) pick(byKey);
   } else if (resultVisible() && (e.key === ' ' || e.key === 'Enter') && !e.repeat) {
     retry();
     // リトライに使ったスペースを押したままでも溜めが始まらないよう、離すまで無視する
@@ -402,6 +445,7 @@ function frame(now: number): void {
 
 function updateHud(): void {
   const b = session.body;
+  if (shownPreset !== session.presetId) showPick(session.presetId);
   $('dist').innerHTML = `${session.distance.toFixed(1)}<small>m</small>`;
   $('alt').textContent = `↑${b.pos[1].toFixed(1)}`;
   const vz = session.phase === 'flight' ? b.vel[1] : 0;

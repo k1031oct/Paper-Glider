@@ -1,5 +1,5 @@
 import type { FlightFrame } from '../sim/FlightSession';
-import type { PresetId } from '../sim/GliderModel';
+import { PRESET_IDS, type PresetId } from '../sim/GliderModel';
 
 /**
  * リプレイURL：サーバーなしで記録を共有する（2026-12-05 決定：自分の記録＋ゴースト＋リプレイURL）。
@@ -57,7 +57,7 @@ export function packReplay(r: ReplayData): Uint8Array {
   const dv = new DataView(buf);
   dv.setUint8(0, VERSION);
   dv.setUint8(1, r.stageIndex);
-  dv.setUint8(2, r.presetId === 'glide' ? 1 : 0);
+  dv.setUint8(2, Math.max(0, PRESET_IDS.indexOf(r.presetId)));
   dv.setUint8(3, r.thermalCombo);
   dv.setUint32(4, r.score);
   dv.setUint32(8, Math.round(r.distance * 100));
@@ -114,7 +114,7 @@ export function unpackReplay(bytes: Uint8Array): ReplayData | null {
   // 最後の 1 枚は着地の瞬間（間引きの端数）なので時刻を詰めすぎない
   return {
     stageIndex: dv.getUint8(1),
-    presetId: dv.getUint8(2) === 1 ? 'glide' : 'dart',
+    presetId: PRESET_IDS[dv.getUint8(2)] ?? 'dart',
     thermalCombo: dv.getUint8(3),
     score: dv.getUint32(4),
     distance: dv.getUint32(8) / 100,
