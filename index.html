@@ -30,7 +30,13 @@
   .vario { position: absolute; left: 14px; top: 50%; width: 10px; height: 34vh; transform: translateY(-50%); border: 2px solid var(--border-chalk); border-radius: 6px; pointer-events: none; }
   .vario::after { content: ""; position: absolute; left: -6px; right: -6px; top: 50%; height: 2px; background: var(--text-secondary); }
   .vario b { position: absolute; left: 1px; right: 1px; border-radius: 3px; background: var(--accent-physics); }
-  .dock { position: absolute; left: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; gap: 10px; }
+  .dock { position: absolute; left: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; flex-direction: column-reverse; gap: 6px; max-width: calc(100vw - 170px); }
+  .planes { display: flex; flex-wrap: wrap; gap: 8px; }
+  .planes .btn { width: 54px; height: 54px; border-radius: 14px; }
+  .planes .btn svg { width: 44px; height: 44px; }
+  .planeinfo { font-family: var(--mono); color: var(--text-primary); font-size: 13px; text-shadow: 0 1px 2px rgba(0,0,0,0.6); pointer-events: none; }
+  .planeinfo b { color: var(--accent-primary); margin-right: 8px; letter-spacing: 0.06em; }
+  .planeinfo small { color: var(--text-secondary); margin-left: 6px; font-size: 11px; }
   .btn { width: 64px; height: 64px; border-radius: 16px; border: 2px solid var(--border-chalk); background: rgba(36,54,47,0.82); display: grid; place-items: center; cursor: pointer; padding: 0; }
   .btn.sel { border-color: var(--accent-primary); background: rgba(47,69,60,0.95); box-shadow: 0 0 0 2px rgba(242,183,5,0.25); }
   .btn svg { width: 46px; height: 46px; }
@@ -99,14 +105,7 @@
   </div>
   <button class="airbtn" id="airView" aria-label="air view"><svg viewBox="0 0 34 30"><path d="M4 11 C10 7 14 15 20 11 S28 7 30 9" fill="none" stroke="#F4F1EA" stroke-width="2.2" stroke-linecap="round"/><path d="M4 18 C10 14 14 22 20 18 S28 14 30 16" fill="none" stroke="#F4F1EA" stroke-width="2.2" stroke-linecap="round"/><path d="M24 27 V20 M21.5 22.5 L24 20 L26.5 22.5" fill="none" stroke="#4CC9F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <div class="airlegend" id="airLegend"><i style="background:#4CC9F0"></i>↑<i style="background:#F4F1EA"></i>→<i style="background:#E05A47"></i>↓</div>
-  <div class="dock" id="dock">
-    <button class="btn sel" id="pickDart" aria-label="dart">
-      <svg viewBox="0 0 46 46"><path d="M40 23 L6 12 L12 23 L6 34 Z" fill="#F4F1EA" stroke="#B8C4BE" stroke-width="1.5" stroke-linejoin="round"/><path d="M40 23 L12 23" stroke="#8a8478" stroke-width="1.5"/></svg>
-    </button>
-    <button class="btn" id="pickGlide" aria-label="glide">
-      <svg viewBox="0 0 46 46"><path d="M40 23 L30 21 L22 5 L12 7 L14 21 L6 22 L6 24 L14 25 L12 39 L22 41 L30 25 Z" fill="#F4F1EA" stroke="#B8C4BE" stroke-width="1.5" stroke-linejoin="round"/></svg>
-    </button>
-  </div>
+  <div class="dock" id="dock"><div class="planes" id="planes"></div><div class="planeinfo" id="planeInfo"></div></div>
   <canvas class="elev" id="elev" width="260" height="260"></canvas>
   <div class="result" id="result">
     <svg class="stamp" id="stamp" viewBox="0 0 100 100"><path d="M50 12 C76 10 90 30 86 52 C82 76 58 90 36 84 C14 78 8 52 18 34 C26 20 42 16 56 20 C72 25 78 44 70 58 C62 72 44 74 36 64" fill="none" stroke="#E05A47" stroke-width="5" stroke-linecap="round"/></svg>

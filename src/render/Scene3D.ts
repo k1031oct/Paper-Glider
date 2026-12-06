@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { FlightSession, FlightFrame } from '../sim/FlightSession';
-import { PRESETS, type PresetId } from '../sim/GliderModel';
+import { PRESETS, PRESET_IDS, type PresetId } from '../sim/GliderModel';
 import { CLASSROOM_WINDOW, type StageSpec } from '../sim/Stage';
 import type { V3 } from '../sim/vec';
 import { AirViz } from './AirViz';
@@ -127,14 +127,10 @@ export class Scene3D {
     const paperTex = makePaperTexture();
     const paperMat = new THREE.MeshStandardMaterial({ map: paperTex, side: THREE.DoubleSide, roughness: 0.85, emissive: 0x222018 });
     const ghostMat = new THREE.MeshBasicMaterial({ color: PHYSICS, side: THREE.DoubleSide, transparent: true, opacity: 0.35, depthWrite: false });
-    this.gliders = {
-      dart: new GliderMesh(PRESETS.dart, paperMat, 0x8a8478),
-      glide: new GliderMesh(PRESETS.glide, paperMat, 0x8a8478),
-    };
-    this.ghosts = {
-      dart: new GliderMesh(PRESETS.dart, ghostMat, PHYSICS, 0.5),
-      glide: new GliderMesh(PRESETS.glide, ghostMat, PHYSICS, 0.5),
-    };
+    const meshes = (mat: THREE.Material, edge: number, op?: number): Record<PresetId, GliderMesh> =>
+      Object.fromEntries(PRESET_IDS.map((id) => [id, new GliderMesh(PRESETS[id], mat, edge, op)])) as Record<PresetId, GliderMesh>;
+    this.gliders = meshes(paperMat, 0x8a8478);
+    this.ghosts = meshes(ghostMat, PHYSICS, 0.5);
     for (const m of [...Object.values(this.gliders), ...Object.values(this.ghosts)]) {
       m.group.visible = false;
       this.scene.add(m.group);

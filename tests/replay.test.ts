@@ -21,6 +21,12 @@ describe('リプレイURL', () => {
     const orig = r.frames[r.frames.length - 1];
     for (let k = 0; k < 3; k++) expect(Math.abs(last.pos[k] - orig.pos[k])).toBeLessThan(0.02);
   });
+  it('どの機体の番号も詰めて戻せる（0 = DART, 1 = GLIDE は以前の URL と同じ）', async () => {
+    const { PRESET_IDS } = await import('../src/sim/GliderModel');
+    expect(PRESET_IDS[0]).toBe('dart');
+    expect(PRESET_IDS[1]).toBe('glide');
+    for (const id of PRESET_IDS) expect(unpackReplay(packReplay({ ...data, presetId: id }))!.presetId).toBe(id);
+  });
   it('URL 用の文字列は短く、復元できる', async () => {
     const code = await encodeReplay(data);
     expect(code).toMatch(/^[uz][A-Za-z0-9_-]+$/);

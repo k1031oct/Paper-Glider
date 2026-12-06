@@ -17,11 +17,11 @@ export interface AeroPanel {
   readonly polygon: readonly V3[];
   /** エレベーター（後縁を指で曲げる折り目）ならヒンジ */
   readonly hinge?: { readonly point: V3; readonly axis: V3 };
-  readonly part: 'wing' | 'keel' | 'elevator';
+  readonly part: 'wing' | 'keel' | 'elevator' | 'winglet';
 }
 
 export interface GliderAeroModel {
-  readonly id: 'dart' | 'glide';
+  readonly id: PresetId;
   readonly panels: readonly AeroPanel[];
   readonly mass: number;
   readonly inertia: M3;
@@ -61,13 +61,20 @@ interface WingSpec {
 }
 
 interface PresetSpec {
-  readonly id: 'dart' | 'glide';
+  readonly id: PresetId;
   readonly wing: WingSpec;
-  /** キール（胴体の縦板）：前端 x、後端 x、深さ */
-  readonly keel: { readonly fromX: number; readonly toX: number; readonly depth: number; readonly strips: number };
+  /** キール（胴体の縦板）：前端 x、後端 x、深さ。tri = 機首が浅い三角、rect = 同じ深さの板 */
+  readonly keel: { readonly fromX: number; readonly toX: number; readonly depth: number; readonly strips: number; readonly shape?: 'tri' | 'rect' };
+  /** 翼端を折り上げた小さな縦板（ウイングレット）：高さと外側への傾き */
+  readonly winglet?: { readonly height: number; readonly cantDeg: number };
   /** PLY（重なり枚数）の分布：折り紙の層がどこに集まるか */
   readonly plyAt: (x: number, z: number, part: AeroPanel['part']) => number;
   readonly elevatorTrimDeg: number;
+  /**
+   * 静安定余裕（重心が空力中心より平均翼弦の何割前か）。指定すると、機首の折り込み量（PLY の寄せ方）を
+   * この値になるまで調整する。実物で「機首をもう一回折る」のと同じ調整を形から自動で決める。
+   */
+  readonly staticMargin?: number;
 }
 
 function quadArea(p: readonly V3[]): { area: number; centroid: V3 } {
@@ -83,7 +90,7 @@ function quadArea(p: readonly V3[]): { area: number; centroid: V3 } {
 
 type RawPanel = Omit<AeroPanel, 'centroid' | 'area' | 'hinge'> & { hinge?: AeroPanel['hinge'] };
 
-function buildPreset(spec: PresetSpec, paper: PaperSpec): GliderAeroModel {
+function buildPreset(spec: PresetSpec, paper: PaperSpec, noseScale = 1): GliderAeroModel {
   const raw: RawPanel[] = [];
   const w = spec.wing;
   const g = (w.dihedralDeg * Math.PI) / 180;
@@ -126,13 +133,32 @@ function buildPreset(spec: PresetSpec, paper: PaperSpec): GliderAeroModel {
       }
     }
   }
+  if (spec.winglet) {
+    const wl = spec.winglet;
+    const cant = (wl.cantDeg * Math.PI) / 180;
+    const yTip = w.halfSpan * Math.tan(g);
+    for (const side of [1, -1]) {
+      const z = side * w.halfSpan;
+      const dz = side * wl.height * Math.sin(cant);
+      const dy = wl.height * Math.cos(cant);
+      raw.push({
+        normal: norm([0, -Math.sin(cant), side * Math.cos(cant)]),
+        chordDir: [-1, 0, 0],
+        chord: w.tipLE - w.tipTE,
+        ply: 1,
+        polygon: [[w.tipLE, yTip, z], [w.tipLE, yTip + dy, z + dz], [w.tipTE, yTip + dy, z + dz], [w.tipTE, yTip, z]],
+        part: 'winglet',
+      });
+    }
+  }
   const k = spec.keel;
+  const rect = k.shape === 'rect';
   for (let s = 0; s < k.strips; s++) {
     const x0 = k.fromX + ((k.toX - k.fromX) * s) / k.strips;
     const x1 = k.fromX + ((k.toX - k.fromX) * (s + 1)) / k.strips;
     // 機首側は浅く、後ろほど深い三角キール
-    const d0 = (k.depth * s) / k.strips;
-    const d1 = (k.depth * (s + 1)) / k.strips;
+    const d0 = rect ? k.depth : (k.depth * s) / k.strips;
+    const d1 = rect ? k.depth : (k.depth * (s + 1)) / k.strips;
     raw.push({
       normal: [0, 0, 1],
       chordDir: [-1, 0, 0],
@@ -157,7 +183,7 @@ function buildPreset(spec: PresetSpec, paper: PaperSpec): GliderAeroModel {
         // 双一次補間：a-b が前縁側、d-c が後縁側
         const lerp = (x: V3, y: V3, t: number): V3 => [x[0] + (y[0] - x[0]) * t, x[1] + (y[1] - x[1]) * t, x[2] + (y[2] - x[2]) * t];
         const pos = lerp(lerp(a, b, su), lerp(d, c, su), sv);
-        samples.push({ pos, w: (geo[i].area / (N * N)) * spec.plyAt(pos[0], pos[2], p.part), panel: i });
+        samples.push({ pos, w: (geo[i].area / (N * N)) * (1 + (spec.plyAt(pos[0], pos[2], p.part) - 1) * noseScale), panel: i });
       }
     }
   });
@@ -197,7 +223,7 @@ function buildPreset(spec: PresetSpec, paper: PaperSpec): GliderAeroModel {
   I[6] = I[2];
   I[7] = I[5];
 
-  const wingArea = panels.filter((p) => p.part !== 'keel').reduce((a, p) => a + p.area, 0);
+  const wingArea = panels.filter((p) => p.part === 'wing' || p.part === 'elevator').reduce((a, p) => a + p.area, 0);
   const span = 2 * w.halfSpan;
   const ar = (span * span) / wingArea;
   const length = Math.max(w.rootLE, k.fromX) - Math.min(w.rootTE, k.toX);
@@ -215,6 +241,19 @@ function buildPreset(spec: PresetSpec, paper: PaperSpec): GliderAeroModel {
   };
 }
 
+/**
+ * 層（PLY）の集まり方：機首を何回折り込んだか。紙は同じ A4 1枚なので総質量は同じで、
+ * 層が機首に寄るほど重心が前に出る。len = 機体の長さ、pow = 機首への寄り方。
+ */
+function noseLayers(len: number, keelK: number, wingK: number, pow: number, zScale = 0.05): PresetSpec['plyAt'] {
+  return (x, z, part) => {
+    const nose = Math.max(0, 1 + x / len) ** pow; // 機首 1 → 尾 0
+    if (part === 'keel') return 2 + keelK * nose;
+    if (part === 'winglet') return 2;
+    return 1 + wingK * Math.exp(-Math.abs(z) / zScale) * nose;
+  };
+}
+
 /** やり型：細長い三角翼、機首に層が集まる（速くまっすぐ） */
 const DART: PresetSpec = {
   id: 'dart',
@@ -224,11 +263,7 @@ const DART: PresetSpec = {
     elevatorChordFrac: 0.22, elevatorSpanFrac: 0.5,
   },
   keel: { fromX: -0.03, toX: -0.28, depth: 0.03, strips: 3 },
-  plyAt: (x, z, part) => {
-    const nose = Math.max(0, 1 + x / 0.28); // 機首 1 → 尾 0
-    if (part === 'keel') return 2 + 30 * nose * nose * nose;
-    return 1 + 22 * Math.exp(-Math.abs(z) / 0.05) * nose * nose * nose;
-  },
+  plyAt: noseLayers(0.28, 30, 22, 3),
   elevatorTrimDeg: 3,
 };
 
@@ -241,17 +276,109 @@ const GLIDE: PresetSpec = {
     elevatorChordFrac: 0.2, elevatorSpanFrac: 0.4,
   },
   keel: { fromX: 0, toX: -0.23, depth: 0.025, strips: 3 },
-  plyAt: (x, z, part) => {
-    const nose = Math.max(0, 1 + x / 0.23);
-    if (part === 'keel') return 2 + 60 * nose * nose * nose * nose;
-    return 1 + 30 * Math.exp(-Math.abs(z) / 0.05) * nose * nose * nose * nose;
-  },
+  plyAt: noseLayers(0.23, 60, 30, 4),
   elevatorTrimDeg: 3,
 };
 
-export const PRESETS = {
-  dart: buildPreset(DART, COPY_A4),
-  glide: buildPreset(GLIDE, COPY_A4),
-} as const;
+/** ジェット型：後ろに大きく引いた細い翼と深い胴（いちばん速く、すぐ降りる） */
+const JET: PresetSpec = {
+  id: 'jet',
+  wing: {
+    rootLE: -0.02, rootTE: -0.28, tipLE: -0.24, tipTE: -0.285,
+    halfSpan: 0.075, dihedralDeg: 4, strips: 4,
+    elevatorChordFrac: 0.3, elevatorSpanFrac: 0.5,
+  },
+  keel: { fromX: 0, toX: -0.28, depth: 0.03, strips: 4, shape: 'tri' },
+  plyAt: noseLayers(0.28, 26, 16, 3),
+  elevatorTrimDeg: 3,
+  staticMargin: 0.07,
+};
 
-export type PresetId = keyof typeof PRESETS;
+/** ロック型：機首を折り返して留めた、やや後退した翼（素直に遠くまで） */
+const LOCK: PresetSpec = {
+  id: 'lock',
+  wing: {
+    rootLE: -0.03, rootTE: -0.24, tipLE: -0.11, tipTE: -0.23,
+    halfSpan: 0.105, dihedralDeg: 7, strips: 5,
+    elevatorChordFrac: 0.22, elevatorSpanFrac: 0.45,
+  },
+  keel: { fromX: -0.01, toX: -0.24, depth: 0.022, strips: 3 },
+  plyAt: noseLayers(0.24, 44, 26, 3.5),
+  elevatorTrimDeg: 3,
+  staticMargin: 0.07,
+};
+
+/** イカ型：四角く幅のある翼と平らな胴（ふわっと浮くが、風に流されやすい） */
+const SQUID: PresetSpec = {
+  id: 'squid',
+  wing: {
+    rootLE: -0.05, rootTE: -0.25, tipLE: -0.07, tipTE: -0.245,
+    halfSpan: 0.12, dihedralDeg: 5, strips: 5,
+    elevatorChordFrac: 0.18, elevatorSpanFrac: 0.4,
+  },
+  keel: { fromX: 0, toX: -0.25, depth: 0.012, strips: 3, shape: 'rect' },
+  plyAt: noseLayers(0.25, 70, 34, 4.5),
+  elevatorTrimDeg: 3,
+  staticMargin: 0.07,
+};
+
+/** ウイングレット型：グライダーの翼端を折り上げた形（横風に強く、まっすぐ伸びる） */
+const HAWK: PresetSpec = {
+  id: 'hawk',
+  wing: {
+    rootLE: -0.07, rootTE: -0.23, tipLE: -0.12, tipTE: -0.22,
+    halfSpan: 0.11, dihedralDeg: 3, strips: 5,
+    elevatorChordFrac: 0.2, elevatorSpanFrac: 0.4,
+  },
+  keel: { fromX: 0, toX: -0.23, depth: 0.022, strips: 3 },
+  winglet: { height: 0.025, cantDeg: 10 },
+  plyAt: noseLayers(0.23, 60, 30, 4),
+  elevatorTrimDeg: 3,
+  staticMargin: 0.07,
+};
+
+/** コウモリ型：翼を下向きに折った（下反角）形。横の安定がなく、くるりと曲がっていく */
+const BAT: PresetSpec = {
+  id: 'bat',
+  wing: {
+    rootLE: -0.05, rootTE: -0.24, tipLE: -0.12, tipTE: -0.23,
+    halfSpan: 0.11, dihedralDeg: -6, strips: 5,
+    elevatorChordFrac: 0.2, elevatorSpanFrac: 0.4,
+  },
+  keel: { fromX: 0, toX: -0.24, depth: 0.022, strips: 3 },
+  plyAt: noseLayers(0.24, 52, 28, 4),
+  elevatorTrimDeg: 3,
+  staticMargin: 0.07,
+};
+
+/** 水平面（翼＋エレベーター）から見た静安定余裕 */
+export function staticMarginOf(m: GliderAeroModel): number {
+  const h = m.panels.filter((p) => p.part === 'wing' || p.part === 'elevator');
+  const area = h.reduce((a, p) => a + p.area, 0);
+  // 空力中心＝各面の 1/4 翼弦点の面積平均（重心が原点）
+  const ac = h.reduce((a, p) => a + p.area * (p.centroid[0] + 0.25 * p.chord), 0) / area;
+  return -ac / (area / m.span);
+}
+
+/** staticMargin が指定された形は、機首の層の量を二分探索で合わせる */
+function tunedPreset(spec: PresetSpec, paper: PaperSpec): GliderAeroModel {
+  if (spec.staticMargin === undefined) return buildPreset(spec, paper);
+  let lo = 0.05;
+  let hi = 8;
+  for (let i = 0; i < 40; i++) {
+    const mid = Math.sqrt(lo * hi);
+    if (staticMarginOf(buildPreset(spec, paper, mid)) < spec.staticMargin) lo = mid;
+    else hi = mid;
+  }
+  return buildPreset(spec, paper, Math.sqrt(lo * hi));
+}
+
+/** 並び順はリプレイURLの番号でもある（0 = dart, 1 = glide を変えないこと） */
+export const PRESET_IDS = ['dart', 'glide', 'jet', 'lock', 'squid', 'hawk', 'bat'] as const;
+export type PresetId = (typeof PRESET_IDS)[number];
+
+const SPECS: Record<PresetId, PresetSpec> = { dart: DART, glide: GLIDE, jet: JET, lock: LOCK, squid: SQUID, hawk: HAWK, bat: BAT };
+
+export const PRESETS: Record<PresetId, GliderAeroModel> = Object.fromEntries(
+  PRESET_IDS.map((id) => [id, tunedPreset(SPECS[id], COPY_A4)]),
+) as Record<PresetId, GliderAeroModel>;

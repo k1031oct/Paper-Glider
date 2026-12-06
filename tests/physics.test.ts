@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { AirField } from '../src/sim/AirField';
 import { FlightSession } from '../src/sim/FlightSession';
 import { GliderBody } from '../src/sim/GliderBody';
-import { PRESETS } from '../src/sim/GliderModel';
+import { PRESETS, PRESET_IDS, staticMarginOf, type PresetId } from '../src/sim/GliderModel';
 import { STAGE_SCHOOLYARD } from '../src/sim/Stage';
 import { qFromYawPitch, type V3 } from '../src/sim/vec';
 
@@ -11,7 +11,7 @@ const still = (_p: V3, o: V3): V3 => {
   return o;
 };
 
-function glide(id: 'dart' | 'glide', v0: number, opts: { elevator?: number; air?: (p: V3, o: V3) => V3; start?: V3 } = {}) {
+function glide(id: PresetId, v0: number, opts: { elevator?: number; air?: (p: V3, o: V3) => V3; start?: V3 } = {}) {
   const b = new GliderBody(PRESETS[id]);
   if (opts.elevator !== undefined) b.elevator = opts.elevator;
   b.pos = opts.start ? [...opts.start] : [0, 10, 0];
@@ -56,8 +56,8 @@ describe('空気の場（4D Space Engine 粗格子＋媒質ソルバ）', () => 
 });
 
 describe('パネル空力の紙飛行機', () => {
-  it('無風なら DART も GLIDE も宙返りせずに滑空する（滑空比 2.5〜8）', () => {
-    for (const id of ['dart', 'glide'] as const) {
+  it('無風なら全機体が宙返りせずに滑空する（滑空比 2.5〜8）', () => {
+    for (const id of PRESET_IDS) {
       const r = glide(id, 4);
       expect(r.tumbled).toBe(false);
       expect(r.b.pos[0] / 10).toBeGreaterThan(2.5);
@@ -78,12 +78,31 @@ describe('パネル空力の紙飛行機', () => {
     expect(a.t).toBeGreaterThan(b.t * 1.5);
   });
   it('重心は前寄り：PLY（層の重なり）が機首に集まる', () => {
-    for (const id of ['dart', 'glide'] as const) {
+    for (const id of PRESET_IDS) {
       const m = PRESETS[id];
       const nose = m.panels.filter((p) => p.part === 'keel').sort((a, b) => b.centroid[0] - a.centroid[0])[0];
       expect(nose.ply).toBeGreaterThan(5);
       expect(m.mass).toBeCloseTo(0.004, 3);
     }
+  });
+});
+
+describe('形のちがいが飛び方のちがいになる', () => {
+  const side = (_p: V3, o: V3): V3 => { o[0] = 0; o[1] = 0; o[2] = 1; return o; };
+  const run = (id: PresetId, air?: (p: V3, o: V3) => V3) => glide(id, 5, { air });
+  it('どの機体も同じ紙 1 枚ぶんの重さで、重心は空力中心より前（静安定）', () => {
+    for (const id of PRESET_IDS) {
+      expect(PRESETS[id].mass).toBeCloseTo(0.004, 4);
+      expect(staticMarginOf(PRESETS[id])).toBeGreaterThan(0.03);
+    }
+  });
+  it('幅の広いイカ型はジェット型よりゆっくり飛ぶ', () => {
+    expect(Math.hypot(...run('squid').b.vel)).toBeLessThan(Math.hypot(...run('jet').b.vel) - 0.5);
+  });
+  it('横風：ウイングレット型は流されにくく、下反角のコウモリ型は風に向かって大きく曲がる', () => {
+    const drift = (id: PresetId): number => run(id, side).b.pos[2];
+    expect(drift('hawk')).toBeLessThan(drift('glide') * 0.5);
+    expect(drift('bat')).toBeLessThan(-3);
   });
 });
 
@@ -123,8 +142,8 @@ describe('投げて飛ばす一連の流れ', () => {
     const r = fly();
     expect(r.endReason).toBe('obstacle');
   });
-  it('全力で投げても直後に失速・宙返りしない（両機体）', () => {
-    for (const id of ['dart', 'glide'] as const) {
+  it('全力で投げても直後に失速・宙返りしない（全機体）', () => {
+    for (const id of PRESET_IDS) {
       s.selectPreset(id);
       s.setAim(0.95, 0.15, 0);
       s.release();

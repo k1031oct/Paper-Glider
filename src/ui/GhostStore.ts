@@ -1,5 +1,5 @@
 import type { FlightFrame, FlightResult } from '../sim/FlightSession';
-import type { PresetId } from '../sim/GliderModel';
+import { PRESET_IDS, type PresetId } from '../sim/GliderModel';
 
 /** ゴースト：自己ベストの軌跡を記録して再生するだけ（空気の影響は受けない。2026-12-05 決定） */
 export interface GhostRecord {
@@ -21,7 +21,7 @@ export function loadGhost(stageId: string): GhostRecord | null {
       const f = o.f;
       frames.push({ t: f[i], pos: [f[i + 1], f[i + 2], f[i + 3]], quat: [f[i + 4], f[i + 5], f[i + 6], f[i + 7]], elevator: f[i + 8] });
     }
-    return { score: o.score, presetId: o.presetId, frames };
+    return { score: o.score, presetId: PRESET_IDS.includes(o.presetId) ? o.presetId : 'dart', frames };
   } catch {
     return null;
   }
