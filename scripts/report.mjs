@@ -1,15 +1,20 @@
-// レポート生成スクリプト: smoke テストおよび専用測定スクリプトを実行し、
+// レポート生成スクリプト:
+// smoke テスト・専用物理測定（距離/滞空/安定性/速度変化）・画面撮影＆描画速度計測・ビルドサイズ計測を実行し、
 // 結果をそのまま reports/YYYY-MM-DD-<shortHash>.md（同日同ハッシュ既存時は連番）と
-// reports/latest.md に書き出す。良し悪しの評価は一切記載しない。
+// reports/latest.md に書き出す。前回レポートとの数値差分も評価なしで出力する。
+// 良し悪しの判定・評価・感想は一切記載しない。
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const reportsDir = path.join(rootDir, 'reports');
+const assetsRootDir = path.join(reportsDir, 'assets');
 fs.mkdirSync(reportsDir, { recursive: true });
+fs.mkdirSync(assetsRootDir, { recursive: true });
 
 function gitOutput(args) {
   try {
@@ -36,17 +41,127 @@ function nowJstParts(date = new Date()) {
   return { dateStr, timestampJst: `${dateStr} ${timeStr} JST` };
 }
 
-function nextReportPath(dateStr, shortHash) {
+function nextReportBase(dateStr, shortHash) {
   const safeHash = shortHash.replace(/[^0-9a-fA-F_-]/g, '') || 'unknown';
   const base = `${dateStr}-${safeHash}`;
-  let candidate = path.join(reportsDir, `${base}.md`);
-  if (!fs.existsSync(candidate)) return candidate;
+  if (!fs.existsSync(path.join(reportsDir, `${base}.md`))) return base;
   let seq = 2;
   while (true) {
-    candidate = path.join(reportsDir, `${base}-${seq}.md`);
-    if (!fs.existsSync(candidate)) return candidate;
+    const candidate = `${base}-${seq}`;
+    if (!fs.existsSync(path.join(reportsDir, `${candidate}.md`))) return candidate;
     seq += 1;
   }
+}
+
+function findPreviousBaseline(currentBase) {
+  const entries = fs
+    .readdirSync(reportsDir)
+    .filter((f) => /^\d{4}-\d{2}-\d{2}-.+\.md$/.test(f))
+    .map((f) => {
+      const base = f.replace(/\.md$/, '');
+      const fullPath = path.join(reportsDir, f);
+      const stat = fs.statSync(fullPath);
+      return { base, file: f, fullPath, mtimeMs: stat.mtimeMs };
+    })
+    .filter((e) => e.base !== currentBase)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || b.base.localeCompare(a.base));
+
+  if (entries.length === 0) return null;
+  const prev = entries[0];
+  const jsonPath = path.join(assetsRootDir, prev.base, 'data.json');
+  if (fs.existsSync(jsonPath)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+      return { report_file: prev.file, base: prev.base, source: 'json', data };
+    } catch {
+      // フォールバックへ
+    }
+  }
+
+  // 過去の Markdown レポートから飛行測定テーブルをパースして復元
+  try {
+    const text = fs.readFileSync(prev.fullPath, 'utf8');
+    const runs = [];
+    const lines = text.split(/\r?\n/);
+    let inTable = false;
+    let headers = [];
+    for (const line of lines) {
+      if (line.startsWith('### ステージ × 機体 飛行測定結果')) {
+        inTable = true;
+        headers = [];
+        continue;
+      }
+      if (inTable) {
+        if (!line.startsWith('|')) {
+          if (headers.length > 0) inTable = false;
+          continue;
+        }
+        const cells = line
+          .split('|')
+          .slice(1, -1)
+          .map((c) => c.trim());
+        if (headers.length === 0) {
+          headers = cells;
+          continue;
+        }
+        if (cells.every((c) => /^:?-+:?$/.test(c))) continue;
+        const row = {};
+        for (let i = 0; i < headers.length; i += 1) {
+          const k = headers[i];
+          const v = cells[i];
+          if (k === 'stage' || k === 'preset' || k === 'end_reason') {
+            row[k] = v;
+          } else if (v === 'null' || v === '' || v === undefined) {
+            row[k] = null;
+          } else {
+            const num = Number(v);
+            row[k] = Number.isFinite(num) ? num : v;
+          }
+        }
+        if (row.stage && row.preset) runs.push(row);
+      }
+    }
+    return {
+      report_file: prev.file,
+      base: prev.base,
+      source: 'markdown',
+      data: {
+        meta: { report_file: prev.file },
+        measure: { runs },
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function collectBuildSizes() {
+  const targets = [];
+  const addFile = (relPath) => {
+    const abs = path.join(rootDir, relPath);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return;
+    const buf = fs.readFileSync(abs);
+    const gz = zlib.gzipSync(buf, { level: 9 });
+    targets.push({
+      file: relPath.replace(/\\/g, '/'),
+      raw_bytes: buf.length,
+      raw_kb: Number((buf.length / 1024).toFixed(2)),
+      gzip_bytes: gz.length,
+      gzip_kb: Number((gz.length / 1024).toFixed(2)),
+    });
+  };
+
+  addFile('dist/web/index.html');
+  const webAssetsDir = path.join(rootDir, 'dist', 'web', 'assets');
+  if (fs.existsSync(webAssetsDir)) {
+    const assetFiles = fs.readdirSync(webAssetsDir).sort();
+    for (const f of assetFiles) {
+      addFile(path.join('dist', 'web', 'assets', f));
+    }
+  }
+  addFile('desktop/bundle.html');
+  addFile('dist/win-64/PaperGlider.exe');
+  return targets;
 }
 
 function runStep(name, command, args) {
@@ -76,6 +191,15 @@ function runStep(name, command, args) {
   };
 }
 
+function fmtSigned(curr, prev, digits = 2) {
+  if (typeof curr !== 'number' || typeof prev !== 'number' || !Number.isFinite(curr) || !Number.isFinite(prev)) {
+    return 'n/a';
+  }
+  const d = curr - prev;
+  const fixed = Math.abs(d) < 0.5 * Math.pow(10, -digits) ? (0).toFixed(digits) : d.toFixed(digits);
+  return `${d >= 0 || Number(fixed) === 0 ? '+' : ''}${fixed}`;
+}
+
 const { dateStr, timestampJst } = nowJstParts();
 const shortHash = gitOutput(['rev-parse', '--short', 'HEAD']);
 const fullHash = gitOutput(['rev-parse', 'HEAD']);
@@ -83,13 +207,78 @@ const branch = gitOutput(['rev-parse', '--abbrev-ref', 'HEAD']);
 const commitSubject = gitOutput(['log', '-1', '--pretty=%s']);
 const workingTreeStatus = gitOutput(['status', '--short']);
 
+const recordBase = nextReportBase(dateStr, shortHash);
+const recordPath = path.join(reportsDir, `${recordBase}.md`);
+const latestPath = path.join(reportsDir, 'latest.md');
+const runAssetsDir = path.join(assetsRootDir, recordBase);
+fs.mkdirSync(runAssetsDir, { recursive: true });
+
+const prevBaseline = findPreviousBaseline(recordBase);
+
+const measureJsonPath = path.join(runAssetsDir, '_measure.json');
+const visualJsonPath = path.join(runAssetsDir, '_visual.json');
+
 const steps = [
   runStep('smoke', 'npm', ['run', 'smoke']),
-  runStep('measure', 'node', ['scripts/measure.mjs']),
+  runStep('measure', 'node', ['scripts/measure.mjs', '--json-out', path.relative(rootDir, measureJsonPath)]),
+  runStep('visual', 'node', [
+    'scripts/visual.mjs',
+    '--out-dir',
+    path.relative(rootDir, runAssetsDir),
+    '--json-out',
+    path.relative(rootDir, visualJsonPath),
+  ]),
 ];
+
+const buildSizes = collectBuildSizes();
+
+let measureData = null;
+if (fs.existsSync(measureJsonPath)) {
+  try {
+    measureData = JSON.parse(fs.readFileSync(measureJsonPath, 'utf8'));
+  } catch {
+    measureData = null;
+  }
+  fs.rmSync(measureJsonPath, { force: true });
+}
+
+let visualData = null;
+if (fs.existsSync(visualJsonPath)) {
+  try {
+    visualData = JSON.parse(fs.readFileSync(visualJsonPath, 'utf8'));
+  } catch {
+    visualData = null;
+  }
+  fs.rmSync(visualJsonPath, { force: true });
+}
 
 const failedSteps = steps.filter((s) => s.exitCode !== 0);
 const overallStatus = failedSteps.length === 0 ? 'EXIT_0' : 'FAILED';
+
+// 構造化データを保存（次回以降の差分計算用）
+const structuredData = {
+  meta: {
+    report_file: `${recordBase}.md`,
+    executed_at: timestampJst,
+    branch,
+    commit: fullHash,
+    short_hash: shortHash,
+    commit_subject: commitSubject,
+    working_tree_dirty: workingTreeStatus.length > 0,
+    overall_status: overallStatus,
+  },
+  steps: steps.map((s) => ({
+    name: s.name,
+    command: s.commandLine,
+    exit_code: s.exitCode,
+    duration_ms: Number(s.durationMs.toFixed(1)),
+  })),
+  build_sizes: buildSizes,
+  render_perf: visualData?.render_perf ?? null,
+  visual_meta: visualData?.meta ?? null,
+  measure: measureData,
+};
+fs.writeFileSync(path.join(runAssetsDir, 'data.json'), JSON.stringify(structuredData, null, 2), 'utf8');
 
 const md = [];
 md.push(`# Measurement Report (${dateStr} / ${shortHash})`);
@@ -101,6 +290,7 @@ md.push(`- commit: ${fullHash} (${shortHash})`);
 md.push(`- commit_subject: ${commitSubject}`);
 md.push(`- working_tree_dirty: ${workingTreeStatus.length > 0 ? 'true' : 'false'}`);
 md.push(`- overall_status: ${overallStatus}`);
+md.push(`- previous_report: ${prevBaseline ? prevBaseline.report_file : '(none)'}`);
 md.push('');
 
 md.push('## 実行サマリ');
@@ -126,6 +316,124 @@ if (failedSteps.length > 0) {
   }
   md.push('');
 }
+
+md.push('## ビルドサイズ');
+if (buildSizes.length === 0) {
+  md.push('- (build artifacts not found)');
+} else {
+  md.push('| file | raw_kb | gzip_kb | raw_bytes | gzip_bytes |');
+  md.push('| --- | ---: | ---: | ---: | ---: |');
+  for (const b of buildSizes) {
+    md.push(`| ${b.file} | ${b.raw_kb.toFixed(2)} | ${b.gzip_kb.toFixed(2)} | ${b.raw_bytes} | ${b.gzip_bytes} |`);
+  }
+}
+md.push('');
+
+md.push('## 描画速度');
+if (!visualData) {
+  md.push('- (visual measurement did not produce data)');
+} else {
+  const vm = visualData.meta;
+  const rp = visualData.render_perf;
+  md.push(`- viewport: ${vm.viewport}`);
+  md.push(`- gfx: ${vm.gfx}`);
+  md.push(`- stage: ${vm.stage}`);
+  md.push(`- gl_backend: ${vm.gl_backend}`);
+  md.push(`- webgl_renderer: ${vm.webgl_renderer}`);
+  md.push('');
+  md.push('| phase | samples | avg_fps | avg_ms | p50_ms | p95_ms | max_ms |');
+  md.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for (const [phase, stat] of [
+    ['aim', rp.aim],
+    ['flight', rp.flight],
+  ]) {
+    md.push(
+      `| ${phase} | ${stat.samples} | ${stat.avg_fps.toFixed(2)} | ${stat.avg_ms.toFixed(2)} | ${stat.p50_ms.toFixed(2)} | ${stat.p95_ms.toFixed(2)} | ${stat.max_ms.toFixed(2)} |`,
+    );
+  }
+}
+md.push('');
+
+md.push('## 前回との差分');
+if (!prevBaseline) {
+  md.push('- 比較対象の前回レポートなし');
+} else {
+  md.push(`- baseline: ${prevBaseline.report_file} (source: ${prevBaseline.source})`);
+  md.push('');
+
+  // ビルドサイズ差分
+  const prevBuild = prevBaseline.data?.build_sizes;
+  if (Array.isArray(prevBuild) && prevBuild.length > 0 && buildSizes.length > 0) {
+    const prevByKey = new Map(
+      prevBuild.map((b) => [b.file.replace(/\/index-[A-Za-z0-9_-]+\.js$/, '/index-*.js'), b]),
+    );
+    md.push('### ビルドサイズ差分');
+    md.push('| file | Δraw_kb | Δgzip_kb | Δraw_bytes |');
+    md.push('| --- | ---: | ---: | ---: |');
+    for (const b of buildSizes) {
+      const key = b.file.replace(/\/index-[A-Za-z0-9_-]+\.js$/, '/index-*.js');
+      const pb = prevByKey.get(key);
+      md.push(
+        `| ${b.file} | ${fmtSigned(b.raw_kb, pb?.raw_kb, 2)} | ${fmtSigned(b.gzip_kb, pb?.gzip_kb, 2)} | ${fmtSigned(b.raw_bytes, pb?.raw_bytes, 0)} |`,
+      );
+    }
+    md.push('');
+  }
+
+  // 描画速度差分
+  const prevPerf = prevBaseline.data?.render_perf;
+  if (prevPerf && visualData?.render_perf) {
+    md.push('### 描画速度差分');
+    md.push('| phase | Δavg_fps | Δavg_ms | Δp95_ms |');
+    md.push('| --- | ---: | ---: | ---: |');
+    for (const phase of ['aim', 'flight']) {
+      const curr = visualData.render_perf[phase];
+      const prev = prevPerf[phase];
+      md.push(
+        `| ${phase} | ${fmtSigned(curr?.avg_fps, prev?.avg_fps, 2)} | ${fmtSigned(curr?.avg_ms, prev?.avg_ms, 2)} | ${fmtSigned(curr?.p95_ms, prev?.p95_ms, 2)} |`,
+      );
+    }
+    md.push('');
+  }
+
+  // 飛行測定差分
+  const prevRuns = prevBaseline.data?.measure?.runs;
+  const currRuns = measureData?.runs;
+  if (Array.isArray(prevRuns) && Array.isArray(currRuns) && prevRuns.length > 0 && currRuns.length > 0) {
+    const prevMap = new Map(prevRuns.map((r) => [`${r.stage}::${r.preset}`, r]));
+    md.push('### ステージ × 機体 飛行測定差分');
+    md.push(
+      '| stage | preset | Δdistance_m | Δflight_time_s | Δmax_alt_m | Δscore | Δpitch_std_deg | Δroll_std_deg | Δmax_lat_m | Δv_avg_ms |',
+    );
+    md.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+    for (const r of currRuns) {
+      const pr = prevMap.get(`${r.stage}::${r.preset}`);
+      md.push(
+        `| ${r.stage} | ${r.preset} | ${fmtSigned(r.distance_m, pr?.distance_m, 2)} | ${fmtSigned(r.flight_time_s, pr?.flight_time_s, 2)} | ${fmtSigned(r.max_alt_m, pr?.max_alt_m, 2)} | ${fmtSigned(r.score, pr?.score, 0)} | ${fmtSigned(r.pitch_std_deg, pr?.pitch_std_deg, 2)} | ${fmtSigned(r.roll_std_deg, pr?.roll_std_deg, 2)} | ${fmtSigned(r.max_lat_m, pr?.max_lat_m, 2)} | ${fmtSigned(r.v_avg_ms, pr?.v_avg_ms, 2)} |`,
+      );
+    }
+    md.push('');
+  }
+}
+
+md.push('## 画面スクリーンショット');
+if (!visualData || !Array.isArray(visualData.captures) || visualData.captures.length === 0) {
+  md.push('- (screenshots not captured)');
+} else {
+  const relAssets = `./assets/${recordBase}`;
+  md.push(`- stage: ${visualData.meta.stage} / viewport: ${visualData.meta.viewport} / gfx: ${visualData.meta.gfx}`);
+  md.push('');
+  md.push('| preset | 見た目（構え） | 飛行中（schoolyard） | 飛行スナップショット |');
+  md.push('| --- | --- | --- | --- |');
+  for (const c of visualData.captures) {
+    const fsInfo = c.flight_snapshot;
+    const snapText = `t=${fsInfo.flight_time_s}s / alt=${fsInfo.alt_m}m / v=${fsInfo.speed_ms}m/s`;
+    md.push(
+      `| ${c.preset} | ![${c.preset} aim](${relAssets}/${c.aim_image}) | ![${c.preset} flight](${relAssets}/${c.flight_image}) | ${snapText} |`,
+    );
+  }
+}
+md.push('');
 
 for (const s of steps) {
   md.push(`## ${s.name}`);
@@ -158,9 +466,6 @@ for (const s of steps) {
 }
 
 const content = md.join('\n');
-const recordPath = nextReportPath(dateStr, shortHash);
-const latestPath = path.join(reportsDir, 'latest.md');
-
 fs.writeFileSync(recordPath, content, 'utf8');
 fs.writeFileSync(latestPath, content, 'utf8');
 

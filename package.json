@@ -16,6 +16,7 @@
     "build:win": "npm test && node scripts/build-win.mjs",
     "smoke": "node scripts/build-win.mjs --bundle-only && node scripts/smoke.mjs",
     "measure": "node scripts/measure.mjs",
+    "visual": "node scripts/visual.mjs",
     "report": "node scripts/report.mjs"
   },
   "dependencies": {
@@ -23,6 +24,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "playwright-core": "^1.66.0",
     "typescript": "^5.9.3",
     "vite": "^5.4.21",
     "vitest": "^2.1.9"

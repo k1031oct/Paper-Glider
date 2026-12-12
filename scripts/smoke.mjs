@@ -2,14 +2,12 @@
 // throw a plane by dragging, and wait for the result card. Exits non-zero on failure.
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createRequire } from 'node:module';
+import { launchHeadlessBrowser } from './browser-launch.mjs';
 
-const require = createRequire(import.meta.url);
-const { chromium } = require('playwright');
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const target = process.argv[2] ?? path.join(rootDir, 'desktop', 'bundle.html');
 
-const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader'] });
+const { browser } = await launchHeadlessBrowser();
 const ctx = await browser.newContext({ viewport: { width: 1280, height: 760 }, acceptDownloads: true });
 await ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
 const page = await ctx.newPage();
