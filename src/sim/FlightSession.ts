@@ -79,12 +79,20 @@ export class FlightSession {
   private readonly tmp: V3 = [0, 0, 0];
   /** 構え中に追加で回す天気の残り秒数（サーマルの立ち上がり） */
   public warmUpRemaining = 0;
+  private readonly ownsAir: boolean;
 
-  constructor(public readonly stage: StageSpec) {
-    this.air = new AirField(stage);
-    // 起動を止めないよう、最初は少しだけ回して残りは構え中に少しずつ進める
-    this.air.warmUp(4);
-    this.warmUpRemaining = 26;
+  constructor(public readonly stage: StageSpec, sharedAir?: AirField) {
+    if (sharedAir) {
+      this.air = sharedAir;
+      this.ownsAir = false;
+      this.warmUpRemaining = 0;
+    } else {
+      this.air = new AirField(stage);
+      this.ownsAir = true;
+      // 起動を止めないよう、最初は少しだけ回して残りは構え中に少しずつ進める
+      this.air.warmUp(4);
+      this.warmUpRemaining = 26;
+    }
     this.body = new GliderBody(PRESETS[this.presetId]);
     this.resetAim();
   }
@@ -162,16 +170,18 @@ export class FlightSession {
 
   public update(realDt: number): void {
     const dt = Math.min(realDt, 0.05);
-    if (this.warmUpRemaining > 0) {
-      const chunk = Math.min(this.warmUpRemaining, 0.3);
-      this.air.step(chunk);
-      this.warmUpRemaining -= chunk;
-    }
-    // 天気（粗格子）は 0.1 秒ごとに進める
-    this.airAcc += dt;
-    while (this.airAcc >= AIR_TICK) {
-      this.airAcc -= AIR_TICK;
-      this.air.step(AIR_TICK);
+    if (this.ownsAir) {
+      if (this.warmUpRemaining > 0) {
+        const chunk = Math.min(this.warmUpRemaining, 0.3);
+        this.air.step(chunk);
+        this.warmUpRemaining -= chunk;
+      }
+      // 天気（粗格子）は 0.1 秒ごとに進める
+      this.airAcc += dt;
+      while (this.airAcc >= AIR_TICK) {
+        this.airAcc -= AIR_TICK;
+        this.air.step(AIR_TICK);
+      }
     }
     if (this.phase === 'aim') return;
     if (this.replayFrames) {

@@ -215,11 +215,40 @@ fs.mkdirSync(runAssetsDir, { recursive: true });
 
 const prevBaseline = findPreviousBaseline(recordBase);
 
+const smokeJsonPath = path.join(runAssetsDir, '_smoke.json');
 const measureJsonPath = path.join(runAssetsDir, '_measure.json');
 const visualJsonPath = path.join(runAssetsDir, '_visual.json');
 
+const smokeBuildStep = runStep('smoke_build', 'node', ['scripts/build-win.mjs', '--bundle-only']);
+const smokeRunStep =
+  smokeBuildStep.exitCode === 0
+    ? runStep('smoke_run', 'node', ['scripts/smoke.mjs', '--timing-out', path.relative(rootDir, smokeJsonPath)])
+    : {
+        name: 'smoke_run',
+        commandLine: `node scripts/smoke.mjs --timing-out ${path.relative(rootDir, smokeJsonPath)}`,
+        startedAt: smokeBuildStep.finishedAt,
+        finishedAt: smokeBuildStep.finishedAt,
+        durationMs: 0,
+        exitCode: smokeBuildStep.exitCode,
+        signal: null,
+        stdout: '(skipped because build failed)',
+        stderr: '',
+      };
+
+const smokeStep = {
+  name: 'smoke',
+  commandLine: `${smokeBuildStep.commandLine} && ${smokeRunStep.commandLine}`,
+  startedAt: smokeBuildStep.startedAt,
+  finishedAt: smokeRunStep.finishedAt,
+  durationMs: smokeBuildStep.durationMs + smokeRunStep.durationMs,
+  exitCode: smokeBuildStep.exitCode !== 0 ? smokeBuildStep.exitCode : smokeRunStep.exitCode,
+  signal: smokeRunStep.signal ?? smokeBuildStep.signal,
+  stdout: [smokeBuildStep.stdout, smokeRunStep.stdout].filter(Boolean).join('\n'),
+  stderr: [smokeBuildStep.stderr, smokeRunStep.stderr].filter(Boolean).join('\n'),
+};
+
 const steps = [
-  runStep('smoke', 'npm', ['run', 'smoke']),
+  smokeStep,
   runStep('measure', 'node', ['scripts/measure.mjs', '--json-out', path.relative(rootDir, measureJsonPath)]),
   runStep('visual', 'node', [
     'scripts/visual.mjs',
@@ -231,6 +260,21 @@ const steps = [
 ];
 
 const buildSizes = collectBuildSizes();
+
+let smokeTimingData = null;
+if (fs.existsSync(smokeJsonPath)) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(smokeJsonPath, 'utf8'));
+    smokeTimingData = {
+      ...parsed,
+      build_bundle_ms: Number(smokeBuildStep.durationMs.toFixed(1)),
+      total_with_build_ms: Number(smokeStep.durationMs.toFixed(1)),
+    };
+  } catch {
+    smokeTimingData = null;
+  }
+  fs.rmSync(smokeJsonPath, { force: true });
+}
 
 let measureData = null;
 if (fs.existsSync(measureJsonPath)) {
@@ -274,6 +318,7 @@ const structuredData = {
     duration_ms: Number(s.durationMs.toFixed(1)),
   })),
   build_sizes: buildSizes,
+  smoke_timing: smokeTimingData,
   render_perf: visualData?.render_perf ?? null,
   visual_meta: visualData?.meta ?? null,
   measure: measureData,
@@ -316,6 +361,49 @@ if (failedSteps.length > 0) {
   }
   md.push('');
 }
+
+md.push('## smoke 時間内訳と高速化前後比較');
+const smokeBaselineBeforePath = path.join(assetsRootDir, 'smoke-baseline-before.json');
+let smokeBefore = null;
+if (fs.existsSync(smokeBaselineBeforePath)) {
+  try {
+    smokeBefore = JSON.parse(fs.readFileSync(smokeBaselineBeforePath, 'utf8'));
+  } catch {
+    smokeBefore = null;
+  }
+}
+
+if (!smokeTimingData) {
+  md.push('- (smoke timing data not produced)');
+} else {
+  md.push(`- mode: ${smokeTimingData.mode}`);
+  md.push(`- gl_backend: ${smokeTimingData.gl_backend}`);
+  md.push(`- score: ${smokeTimingData.score} / distance: ${smokeTimingData.distance} / replay_score: ${smokeTimingData.replay_score}`);
+  if (smokeBefore?.prev_report_file && typeof smokeBefore?.prev_report_total_ms === 'number') {
+    md.push(`- reference_before_report: ${smokeBefore.prev_report_file} (${smokeBefore.prev_report_total_ms.toFixed(1)} ms)`);
+  }
+  md.push('');
+  md.push('| phase | before_ms (realtime) | after_ms (current) | Δms |');
+  md.push('| --- | ---: | ---: | ---: |');
+  const beforePhases = smokeBefore?.phases_ms ?? {};
+  const afterPhases = smokeTimingData.phases_ms ?? {};
+  const phaseKeys = [
+    ['build_bundle_ms', smokeBefore?.build_bundle_ms, smokeTimingData.build_bundle_ms],
+    ...Array.from(new Set([...Object.keys(beforePhases), ...Object.keys(afterPhases)])).map((k) => [
+      k,
+      beforePhases[k],
+      afterPhases[k],
+    ]),
+    ['total_smoke_script_ms', smokeBefore?.total_smoke_script_ms, smokeTimingData.total_smoke_script_ms],
+    ['total_with_build_ms', smokeBefore?.total_with_build_ms, smokeTimingData.total_with_build_ms],
+  ];
+  for (const [k, bVal, aVal] of phaseKeys) {
+    const bStr = typeof bVal === 'number' ? bVal.toFixed(1) : 'n/a';
+    const aStr = typeof aVal === 'number' ? aVal.toFixed(1) : 'n/a';
+    md.push(`| ${k} | ${bStr} | ${aStr} | ${fmtSigned(aVal, bVal, 1)} |`);
+  }
+}
+md.push('');
 
 md.push('## ビルドサイズ');
 if (buildSizes.length === 0) {

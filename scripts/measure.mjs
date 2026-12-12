@@ -1,4 +1,6 @@
-// 専用測定スクリプト: 全機体プリセット × 全ステージの物理シミュレーション結果を数値のみで出力する。
+// 専用測定スクリプト:
+// 全機体プリセット × 全ステージの標準条件測定（前回差分互換）および
+// 投擲条件（charge × elevation）スイープ測定を数値のみで出力する。
 // 評価・良し悪しの判定は一切記載しない。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,6 +26,19 @@ const CONDITION = {
   stepDt: 1 / 30,
   maxSimTimeSec: 150,
 };
+
+// ゲーム内入力範囲:
+// - charge: 0〜1（POWER_SPEED により powerLevel 1〜5 の離散5段階 = 0.2, 0.4, 0.6, 0.8, 1.0）
+// - elevation: 0〜π/2 rad (0°〜90°)。標準条件 0.15 rad (約8.6°) を含む5段階。
+const SWEEP_CHARGES = [0.2, 0.4, 0.6, 0.8, 1.0];
+const SWEEP_ELEVATIONS = [
+  { label: '0.0deg', rad: 0 },
+  { label: '8.6deg', rad: 0.15 },
+  { label: '20.0deg', rad: (20 * Math.PI) / 180 },
+  { label: '35.0deg', rad: (35 * Math.PI) / 180 },
+  { label: '55.0deg', rad: (55 * Math.PI) / 180 },
+];
+const AIR_TICK = 0.1;
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -63,6 +78,23 @@ function sampleAtFraction(samples, frac) {
   return samples[idx];
 }
 
+function rankByMetric(entries, key) {
+  const valid = entries.filter((e) => typeof e[key] === 'number' && Number.isFinite(e[key]));
+  valid.sort((a, b) => b[key] - a[key]);
+  if (valid.length === 0) {
+    return { firstPresets: [], firstVal: null, secondPresets: [], secondVal: null };
+  }
+  const firstVal = valid[0][key];
+  const firstPresets = valid.filter((e) => e[key] === firstVal).map((e) => e.preset);
+  const rest = valid.filter((e) => e[key] < firstVal);
+  if (rest.length === 0) {
+    return { firstPresets, firstVal, secondPresets: [], secondVal: null };
+  }
+  const secondVal = rest[0][key];
+  const secondPresets = rest.filter((e) => e[key] === secondVal).map((e) => e.preset);
+  return { firstPresets, firstVal, secondPresets, secondVal };
+}
+
 const vite = await createServer({
   root: rootDir,
   server: { middlewareMode: true },
@@ -71,7 +103,8 @@ const vite = await createServer({
 });
 
 try {
-  const { FlightSession } = await vite.ssrLoadModule('/src/sim/FlightSession.ts');
+  const { AirField } = await vite.ssrLoadModule('/src/sim/AirField.ts');
+  const { FlightSession, POWER_SPEED } = await vite.ssrLoadModule('/src/sim/FlightSession.ts');
   const { PRESET_IDS, PRESETS, staticMarginOf } = await vite.ssrLoadModule('/src/sim/GliderModel.ts');
   const { STAGES } = await vite.ssrLoadModule('/src/sim/Stage.ts');
 
@@ -93,92 +126,242 @@ try {
   }
 
   const runs = [];
+  const sweepRuns = [];
+
   for (const stage of STAGES) {
-    for (const presetId of PRESET_IDS) {
-      const t0 = performance.now();
-      const session = new FlightSession(stage);
-      session.selectPreset(presetId);
-      session.setAim(CONDITION.charge, CONDITION.elevationRad, CONDITION.yawRad);
-      const startZ = session.body.pos[2];
-      const released = session.release();
-      if (!released) {
-        throw new Error(`release() returned false for stage=${stage.id}, preset=${presetId}`);
-      }
+    const stageT0 = performance.now();
+    const air = new AirField(stage);
+    air.warmUp(4);
+    let warmUpRemaining = 26;
+    let airAcc = 0;
 
-      const speeds = [];
-      const pitches = [];
-      const rolls = [];
-      let maxAbsRollDeg = 0;
-      let maxLatM = 0;
-
-      for (let t = 0; t < CONDITION.maxSimTimeSec && !session.result; t += CONDITION.stepDt) {
-        session.update(CONDITION.stepDt);
-        if (session.phase === 'flight') {
-          const v = Math.hypot(session.body.vel[0], session.body.vel[1], session.body.vel[2]);
-          const { pitchDeg, rollDeg } = attitudeDeg(session.body.quat);
-          speeds.push(v);
-          pitches.push(pitchDeg);
-          rolls.push(rollDeg);
-          const absRoll = Math.abs(rollDeg);
-          if (absRoll > maxAbsRollDeg) maxAbsRollDeg = absRoll;
-          const lat = Math.abs(session.body.pos[2] - startZ);
-          if (lat > maxLatM) maxLatM = lat;
+    // 同一ステージの全 (charge, elevation, preset) を共有 AirField 上でロックステップ実行
+    const items = [];
+    for (const charge of SWEEP_CHARGES) {
+      for (const elev of SWEEP_ELEVATIONS) {
+        const isStandard = charge === CONDITION.charge && elev.rad === CONDITION.elevationRad;
+        for (const presetId of PRESET_IDS) {
+          const session = new FlightSession(stage, air);
+          session.selectPreset(presetId);
+          session.setAim(charge, elev.rad, CONDITION.yawRad);
+          const startZ = session.body.pos[2];
+          const powerLevel = session.powerLevel;
+          const released = session.release();
+          if (!released) {
+            throw new Error(`release() returned false for stage=${stage.id}, preset=${presetId}, charge=${charge}`);
+          }
+          items.push({
+            stage: stage.id,
+            presetId,
+            charge,
+            powerLevel,
+            elevationLabel: elev.label,
+            elevationRad: elev.rad,
+            isStandard,
+            session,
+            startZ,
+            speeds: isStandard ? [] : null,
+            pitches: isStandard ? [] : null,
+            rolls: isStandard ? [] : null,
+            maxAbsRollDeg: 0,
+            maxLatM: 0,
+            doneAtMs: 0,
+          });
         }
       }
-      const wallMs = performance.now() - t0;
-      const res = session.result;
-      const lastPos = res && res.frames.length > 0 ? res.frames[res.frames.length - 1].pos : session.body.pos;
+    }
 
-      // 投擲パルス(0.06s)完了直後を初速として取得（約3ステップ目、無ければ先頭）
-      const vStart = speeds.length > 2 ? Math.max(speeds[0], speeds[1], speeds[2]) : (speeds[0] ?? 0);
-      const vMax = speeds.length > 0 ? Math.max(...speeds) : 0;
-      const vMin = speeds.length > 0 ? Math.min(...speeds) : 0;
-      const vAvg = speeds.length > 0 ? speeds.reduce((a, b) => a + b, 0) / speeds.length : 0;
-      const vQ25 = sampleAtFraction(speeds, 0.25);
-      const vQ50 = sampleAtFraction(speeds, 0.5);
-      const vQ75 = sampleAtFraction(speeds, 0.75);
-      const vEnd = speeds.length > 0 ? speeds[speeds.length - 1] : 0;
+    const dt = Math.min(CONDITION.stepDt, 0.05);
+    for (let t = 0; t < CONDITION.maxSimTimeSec; t += CONDITION.stepDt) {
+      let activeCount = 0;
+      for (const it of items) {
+        if (!it.session.result) activeCount += 1;
+      }
+      if (activeCount === 0) break;
 
-      runs.push({
-        stage: stage.id,
-        preset: presetId,
+      if (warmUpRemaining > 0) {
+        const chunk = Math.min(warmUpRemaining, 0.3);
+        air.step(chunk);
+        warmUpRemaining -= chunk;
+      }
+      airAcc += dt;
+      while (airAcc >= AIR_TICK) {
+        airAcc -= AIR_TICK;
+        air.step(AIR_TICK);
+      }
+
+      for (const it of items) {
+        const s = it.session;
+        if (s.result) continue;
+        s.update(CONDITION.stepDt);
+        if (it.isStandard && s.phase === 'flight') {
+          const v = Math.hypot(s.body.vel[0], s.body.vel[1], s.body.vel[2]);
+          const { pitchDeg, rollDeg } = attitudeDeg(s.body.quat);
+          it.speeds.push(v);
+          it.pitches.push(pitchDeg);
+          it.rolls.push(rollDeg);
+          const absRoll = Math.abs(rollDeg);
+          if (absRoll > it.maxAbsRollDeg) it.maxAbsRollDeg = absRoll;
+          const lat = Math.abs(s.body.pos[2] - it.startZ);
+          if (lat > it.maxLatM) it.maxLatM = lat;
+        }
+        if (s.result) {
+          it.doneAtMs = performance.now() - stageT0;
+        }
+      }
+    }
+
+    const stageWallMs = performance.now() - stageT0;
+
+    for (const it of items) {
+      const s = it.session;
+      const res = s.result;
+      const lastPos = res && res.frames.length > 0 ? res.frames[res.frames.length - 1].pos : s.body.pos;
+      const wallMs = it.doneAtMs || stageWallMs;
+
+      const sweepEntry = {
+        stage: it.stage,
+        charge: it.charge,
+        power_level: it.powerLevel,
+        elevation_label: it.elevationLabel,
+        elevation_rad: Number(it.elevationRad.toFixed(4)),
+        preset: it.presetId,
         distance_m: res ? Number(res.distance.toFixed(2)) : null,
-        max_alt_m: Number((res ? res.maxAltitude : session.maxAltitude).toFixed(2)),
-        flight_time_s: Number(session.flightTime.toFixed(2)),
-        thermal_combo: res ? res.thermalCombo : session.thermalCombo,
+        max_alt_m: Number((res ? res.maxAltitude : s.maxAltitude).toFixed(2)),
+        flight_time_s: Number(s.flightTime.toFixed(2)),
+        thermal_combo: res ? res.thermalCombo : s.thermalCombo,
         score: res ? res.score : null,
         end_reason: res ? res.endReason : 'no_result',
-        end_x_m: Number(lastPos[0].toFixed(2)),
-        end_y_m: Number(lastPos[1].toFixed(2)),
-        end_z_m: Number(lastPos[2].toFixed(2)),
-        sim_wall_ms: Number(wallMs.toFixed(1)),
-        pitch_std_deg: Number(stdDev(pitches).toFixed(2)),
-        roll_std_deg: Number(stdDev(rolls).toFixed(2)),
-        max_abs_roll_deg: Number(maxAbsRollDeg.toFixed(2)),
-        max_lat_m: Number(maxLatM.toFixed(2)),
-        v_start_ms: Number(vStart.toFixed(2)),
-        v_q25_ms: Number(vQ25.toFixed(2)),
-        v_q50_ms: Number(vQ50.toFixed(2)),
-        v_q75_ms: Number(vQ75.toFixed(2)),
-        v_end_ms: Number(vEnd.toFixed(2)),
-        v_min_ms: Number(vMin.toFixed(2)),
-        v_max_ms: Number(vMax.toFixed(2)),
-        v_avg_ms: Number(vAvg.toFixed(2)),
-      });
+      };
+      sweepRuns.push(sweepEntry);
+
+      if (it.isStandard) {
+        const speeds = it.speeds;
+        const vStart = speeds.length > 2 ? Math.max(speeds[0], speeds[1], speeds[2]) : (speeds[0] ?? 0);
+        const vMax = speeds.length > 0 ? Math.max(...speeds) : 0;
+        const vMin = speeds.length > 0 ? Math.min(...speeds) : 0;
+        const vAvg = speeds.length > 0 ? speeds.reduce((a, b) => a + b, 0) / speeds.length : 0;
+        const vQ25 = sampleAtFraction(speeds, 0.25);
+        const vQ50 = sampleAtFraction(speeds, 0.5);
+        const vQ75 = sampleAtFraction(speeds, 0.75);
+        const vEnd = speeds.length > 0 ? speeds[speeds.length - 1] : 0;
+
+        runs.push({
+          stage: it.stage,
+          preset: it.presetId,
+          distance_m: sweepEntry.distance_m,
+          max_alt_m: sweepEntry.max_alt_m,
+          flight_time_s: sweepEntry.flight_time_s,
+          thermal_combo: sweepEntry.thermal_combo,
+          score: sweepEntry.score,
+          end_reason: sweepEntry.end_reason,
+          end_x_m: Number(lastPos[0].toFixed(2)),
+          end_y_m: Number(lastPos[1].toFixed(2)),
+          end_z_m: Number(lastPos[2].toFixed(2)),
+          sim_wall_ms: Number(wallMs.toFixed(1)),
+          pitch_std_deg: Number(stdDev(it.pitches).toFixed(2)),
+          roll_std_deg: Number(stdDev(it.rolls).toFixed(2)),
+          max_abs_roll_deg: Number(it.maxAbsRollDeg.toFixed(2)),
+          max_lat_m: Number(it.maxLatM.toFixed(2)),
+          v_start_ms: Number(vStart.toFixed(2)),
+          v_q25_ms: Number(vQ25.toFixed(2)),
+          v_q50_ms: Number(vQ50.toFixed(2)),
+          v_q75_ms: Number(vQ75.toFixed(2)),
+          v_end_ms: Number(vEnd.toFixed(2)),
+          v_min_ms: Number(vMin.toFixed(2)),
+          v_max_ms: Number(vMax.toFixed(2)),
+          v_avg_ms: Number(vAvg.toFixed(2)),
+        });
+      }
     }
   }
+
+  // 条件 × ステージごとの1位表と機体別1位回数
+  const stageIds = STAGES.map((s) => s.id);
+  const firstCounts = Object.fromEntries(
+    PRESET_IDS.map((id) => [
+      id,
+      {
+        preset: id,
+        distance_1st_total: 0,
+        distance_1st_by_stage: Object.fromEntries(stageIds.map((st) => [st, 0])),
+        score_1st_total: 0,
+        score_1st_by_stage: Object.fromEntries(stageIds.map((st) => [st, 0])),
+      },
+    ]),
+  );
+
+  const sweepRankings = [];
+  for (const stage of STAGES) {
+    for (const charge of SWEEP_CHARGES) {
+      for (const elev of SWEEP_ELEVATIONS) {
+        const group = sweepRuns.filter(
+          (r) => r.stage === stage.id && r.charge === charge && r.elevation_label === elev.label,
+        );
+        const distRank = rankByMetric(group, 'distance_m');
+        const scoreRank = rankByMetric(group, 'score');
+        for (const p of distRank.firstPresets) {
+          firstCounts[p].distance_1st_total += 1;
+          firstCounts[p].distance_1st_by_stage[stage.id] += 1;
+        }
+        for (const p of scoreRank.firstPresets) {
+          firstCounts[p].score_1st_total += 1;
+          firstCounts[p].score_1st_by_stage[stage.id] += 1;
+        }
+        sweepRankings.push({
+          stage: stage.id,
+          charge,
+          elevation_label: elev.label,
+          elevation_rad: Number(elev.rad.toFixed(4)),
+          distance_1st_preset: distRank.firstPresets.join('/'),
+          distance_1st_m: distRank.firstVal,
+          distance_2nd_preset: distRank.secondPresets.join('/'),
+          distance_2nd_m: distRank.secondVal,
+          score_1st_preset: scoreRank.firstPresets.join('/'),
+          score_1st_val: scoreRank.firstVal,
+          score_2nd_preset: scoreRank.secondPresets.join('/'),
+          score_2nd_val: scoreRank.secondVal,
+        });
+      }
+    }
+  }
+
+  const firstCountList = PRESET_IDS.map((id) => firstCounts[id]);
+  const sweepConfig = {
+    charges: SWEEP_CHARGES,
+    power_speeds_ms: SWEEP_CHARGES.map((c, idx) => ({ charge: c, power_level: idx + 1, speed_ms: POWER_SPEED[idx + 1] })),
+    elevations: SWEEP_ELEVATIONS.map((e) => ({ label: e.label, rad: Number(e.rad.toFixed(4)) })),
+    yaw_rad: CONDITION.yawRad,
+    total_conditions: SWEEP_CHARGES.length * SWEEP_ELEVATIONS.length,
+    total_stage_conditions: STAGES.length * SWEEP_CHARGES.length * SWEEP_ELEVATIONS.length,
+    total_flights: sweepRuns.length,
+  };
 
   if (jsonOutPath) {
     fs.mkdirSync(path.dirname(jsonOutPath), { recursive: true });
     fs.writeFileSync(
       jsonOutPath,
-      JSON.stringify({ condition: CONDITION, presets: presetSpecs, runs }, null, 2),
+      JSON.stringify(
+        {
+          condition: CONDITION,
+          presets: presetSpecs,
+          runs,
+          sweep: {
+            config: sweepConfig,
+            first_counts: firstCountList,
+            rankings: sweepRankings,
+            runs: sweepRuns,
+          },
+        },
+        null,
+        2,
+      ),
       'utf8',
     );
   }
 
   const lines = [];
-  lines.push('### 測定条件');
+  lines.push('### 測定条件（標準条件）');
   lines.push(`- charge: ${CONDITION.charge}`);
   lines.push(`- elevation_rad: ${CONDITION.elevationRad}`);
   lines.push(`- yaw_rad: ${CONDITION.yawRad}`);
@@ -213,6 +396,48 @@ try {
     lines.push(
       `| ${r.stage} | ${r.preset} | ${r.pitch_std_deg.toFixed(2)} | ${r.roll_std_deg.toFixed(2)} | ${r.max_abs_roll_deg.toFixed(2)} | ${r.max_lat_m.toFixed(2)} | ${r.v_start_ms.toFixed(2)} | ${r.v_q25_ms.toFixed(2)} | ${r.v_q50_ms.toFixed(2)} | ${r.v_q75_ms.toFixed(2)} | ${r.v_end_ms.toFixed(2)} | ${r.v_min_ms.toFixed(2)} | ${r.v_max_ms.toFixed(2)} | ${r.v_avg_ms.toFixed(2)} |`,
     );
+  }
+  lines.push('');
+
+  lines.push('### 投擲条件スイープ測定条件');
+  lines.push(`- charges (powerLevel 1..5): ${SWEEP_CHARGES.join(', ')} (speed_ms: ${SWEEP_CHARGES.map((_, i) => POWER_SPEED[i + 1]).join(', ')})`);
+  lines.push(`- elevations: ${SWEEP_ELEVATIONS.map((e) => `${e.label} (${e.rad.toFixed(4)} rad)`).join(', ')}`);
+  lines.push(`- yaw_rad: ${CONDITION.yawRad}`);
+  lines.push(`- total_stage_conditions: ${sweepConfig.total_stage_conditions} (${STAGES.length} stages × ${sweepConfig.total_conditions} conditions)`);
+  lines.push(`- total_flights: ${sweepConfig.total_flights}`);
+  lines.push('');
+
+  lines.push('### 機体ごとの1位回数（条件 × ステージ 全75組合せ）');
+  lines.push('| preset | dist_1st_total | dist_1st_schoolyard | dist_1st_yard | dist_1st_gym | score_1st_total | score_1st_schoolyard | score_1st_yard | score_1st_gym |');
+  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for (const c of firstCountList) {
+    lines.push(
+      `| ${c.preset} | ${c.distance_1st_total} | ${c.distance_1st_by_stage.schoolyard} | ${c.distance_1st_by_stage.yard} | ${c.distance_1st_by_stage.gym} | ${c.score_1st_total} | ${c.score_1st_by_stage.schoolyard} | ${c.score_1st_by_stage.yard} | ${c.score_1st_by_stage.gym} |`,
+    );
+  }
+  lines.push('');
+
+  lines.push('### 条件 × ステージ 1位・2位表');
+  lines.push('| stage | charge | elevation | dist_1st | dist_1st_m | dist_2nd | dist_2nd_m | score_1st | score_1st_val | score_2nd | score_2nd_val |');
+  lines.push('| --- | ---: | ---: | --- | ---: | --- | ---: | --- | ---: | --- | ---: |');
+  for (const r of sweepRankings) {
+    lines.push(
+      `| ${r.stage} | ${r.charge.toFixed(1)} | ${r.elevation_label} | ${r.distance_1st_preset} | ${r.distance_1st_m === null ? 'null' : r.distance_1st_m.toFixed(2)} | ${r.distance_2nd_preset} | ${r.distance_2nd_m === null ? 'null' : r.distance_2nd_m.toFixed(2)} | ${r.score_1st_preset} | ${r.score_1st_val === null ? 'null' : r.score_1st_val} | ${r.score_2nd_preset} | ${r.score_2nd_val === null ? 'null' : r.score_2nd_val} |`,
+    );
+  }
+  lines.push('');
+
+  for (const stage of STAGES) {
+    lines.push(`### スイープ詳細（${stage.id}）`);
+    lines.push('| charge | elevation | preset | distance_m | flight_time_s | score | thermal_combo | end_reason |');
+    lines.push('| ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |');
+    for (const r of sweepRuns) {
+      if (r.stage !== stage.id) continue;
+      lines.push(
+        `| ${r.charge.toFixed(1)} | ${r.elevation_label} | ${r.preset} | ${r.distance_m === null ? 'null' : r.distance_m.toFixed(2)} | ${r.flight_time_s.toFixed(2)} | ${r.score === null ? 'null' : r.score} | ${r.thermal_combo} | ${r.end_reason} |`,
+      );
+    }
+    lines.push('');
   }
 
   console.log(lines.join('\n'));

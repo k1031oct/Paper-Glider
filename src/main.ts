@@ -551,4 +551,52 @@ requestAnimationFrame(frame);
 }
 
 // テスト用フック（?debug のときだけ）
-if (params.has('debug')) (window as unknown as { __pg: unknown }).__pg = { session, scene };
+if (params.has('debug')) {
+  const fastForwardFlight = (dt = 1 / 30, maxSteps = 4500): { steps: number; done: boolean } => {
+    let steps = 0;
+    while (!session.result && session.phase !== 'aim' && steps < maxSteps) {
+      const replaying = !!session.replayFrames;
+      session.ghostFrames = replaying ? null : ghost?.frames ?? null;
+      session.update(dt);
+      steps += 1;
+    }
+    if (session.result) {
+      const replaying = !!session.replayFrames;
+      const gFrame = ghost && !replaying && session.phase !== 'aim' ? ghostFrameAt(ghost, session.flightTime) : null;
+      scene.render(session, dt, gFrame, ghost?.presetId ?? null);
+      updateHud();
+    }
+    return { steps, done: !!session.result };
+  };
+
+  const fastForwardGif = (dt = 1 / 30, maxSteps = 4500): { steps: number; frames: number; done: boolean } => {
+    let steps = 0;
+    let frames = 0;
+    while (gifRec && !session.result && steps < maxSteps) {
+      session.ghostFrames = null;
+      session.update(dt);
+      const stepEff = dt * session.replaySpeed;
+      const willCapture = gifRec.acc + stepEff >= 1 / GIF_FPS && gifRec.enc.frameCount < GIF_MAX_FRAMES;
+      if (willCapture) {
+        scene.render(session, dt, null, null);
+        captureGif(stepEff);
+        frames += 1;
+      } else {
+        gifRec.acc += stepEff;
+      }
+      steps += 1;
+    }
+    if (session.result) {
+      scene.render(session, dt, null, null);
+      updateHud();
+    }
+    return { steps, frames, done: !!session.result && !gifRec };
+  };
+
+  (window as unknown as { __pg: unknown }).__pg = {
+    get session() { return session; },
+    scene,
+    fastForwardFlight,
+    fastForwardGif,
+  };
+}

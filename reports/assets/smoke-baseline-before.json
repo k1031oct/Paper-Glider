@@ -1,0 +1,26 @@
+{
+  "mode": "realtime",
+  "gl_backend": "swiftshader",
+  "score": "617",
+  "distance": "55.7m",
+  "replay_score": "574",
+  "total_smoke_script_ms": 276536.8,
+  "phases_ms": {
+    "browser_launch_ms": 560.8,
+    "page_load_ms": 3401.3,
+    "air_view_ms": 9907.5,
+    "throw_1_ms": 43539,
+    "again_btn_ms": 1967.1,
+    "throw_2_ms": 86644.2,
+    "space_retry_ms": 2626.3,
+    "throw_3_ms": 45758,
+    "share_ms": 2582.2,
+    "gif_ms": 31168.5,
+    "replay_url_ms": 48240.7,
+    "browser_close_ms": 140.8
+  },
+  "build_bundle_ms": 5214.1,
+  "total_with_build_ms": 281750.9,
+  "prev_report_file": "2026-12-12-1a71764.md",
+  "prev_report_total_ms": 287210.2
+}
