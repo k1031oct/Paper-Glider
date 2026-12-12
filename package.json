@@ -14,7 +14,9 @@
     "check": "npm run typecheck && npm test && npm run build",
     "build:bundle": "node scripts/build-win.mjs --bundle-only",
     "build:win": "npm test && node scripts/build-win.mjs",
-    "smoke": "node scripts/build-win.mjs --bundle-only && node scripts/smoke.mjs"
+    "smoke": "node scripts/build-win.mjs --bundle-only && node scripts/smoke.mjs",
+    "measure": "node scripts/measure.mjs",
+    "report": "node scripts/report.mjs"
   },
   "dependencies": {
     "@types/three": "^0.187.0",

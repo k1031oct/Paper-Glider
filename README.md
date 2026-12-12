@@ -41,6 +41,8 @@ npm run build      # dist/web へビルド
 | --- | --- |
 | `npm run check` | typecheck → unit/physics tests (Vitest) → web build (`dist/web`) |
 | `npm run smoke` | builds the single-file `desktop/bundle.html`, opens it in headless Chromium (Playwright), throws a plane and waits for the result card |
+| `npm run measure` | runs deterministic physics measurements for all preset planes across all stages and outputs raw tables |
+| `npm run report` | runs `smoke` and `measure` and writes raw results to `reports/YYYY-MM-DD-<short-hash>.md` and `reports/latest.md` (see `AGENTS.md`) |
 | `npm run build:win` | tests → web build → `bundle.html` + icon → `dotnet publish` win-x64 single exe → `dist/win-64/PaperGlider.exe` (Windows + .NET 10 SDK) |
 
 The Windows wrapper (`desktop/`) is the same WebView2 setup as RULER FLICK: the bundle is embedded in the exe and served from `https://app.paperglider.local`. F11 toggles fullscreen. Close a running `PaperGlider.exe` before rebuilding.
