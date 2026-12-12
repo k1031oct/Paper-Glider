@@ -216,11 +216,13 @@ export class Scene3D {
     gm.group.position.set(b.pos[0], b.pos[1], b.pos[2]);
     gm.group.quaternion.set(b.quat[1], b.quat[2], b.quat[3], b.quat[0]);
     gm.setElevator(b.elevator);
+    gm.setFlex(b.wingFlex, b.wingTwist);
     if (ghost && ghostPreset) {
       const g = this.ghosts[ghostPreset];
       g.group.position.set(ghost.pos[0], ghost.pos[1], ghost.pos[2]);
       g.group.quaternion.set(ghost.quat[1], ghost.quat[2], ghost.quat[3], ghost.quat[0]);
       g.setElevator(ghost.elevator);
+      g.setFlex(0, 0);
     }
     this.shadow.position.set(b.pos[0], this.groundHeightAt(b.pos) + 0.02, b.pos[2]);
     const h = Math.max(0, b.pos[1] - this.groundHeightAt(b.pos));

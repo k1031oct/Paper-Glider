@@ -20,6 +20,26 @@ export interface AeroPanel {
   readonly part: 'wing' | 'keel' | 'elevator' | 'winglet';
 }
 
+export interface WingRigidity {
+  /** 片翼の曲げ剛性（たわみ角 1 rad あたりの曲げモーメント [N·m/rad]） */
+  readonly bendingStiffness: number;
+  /** 片翼のねじり剛性（翼端ねじり角 1 rad あたりのモーメント [N·m/rad]） */
+  readonly torsionalStiffness: number;
+  /** 降伏たわみ角 [rad]（この弾性角を超えると折り癖＝塑性変形が残留する） */
+  readonly yieldAngleRad: number;
+  /** 弾性たわみの固有角振動数 [rad/s] */
+  readonly naturalFreq: number;
+  /** 弾性たわみの減衰比 */
+  readonly dampingRatio: number;
+  /** 算出元の幾何・折り構造サマリ */
+  readonly halfSpan: number;
+  readonly rootChord: number;
+  readonly meanWingPly: number;
+  readonly rootWingPly: number;
+  readonly keelDepth: number;
+  readonly wingletHeight: number;
+}
+
 export interface GliderAeroModel {
   readonly id: PresetId;
   readonly panels: readonly AeroPanel[];
@@ -34,6 +54,8 @@ export interface GliderAeroModel {
   readonly elevatorTrim: number;
   /** 投げるときに持つ位置（機体座標） */
   readonly gripPoint: V3;
+  /** 形状と折り重なり（PLY）から算出した翼の構造剛性 */
+  readonly rigidity: WingRigidity;
 }
 
 export interface PaperSpec {
@@ -223,10 +245,63 @@ function buildPreset(spec: PresetSpec, paper: PaperSpec, noseScale = 1): GliderA
   I[6] = I[2];
   I[7] = I[5];
 
-  const wingArea = panels.filter((p) => p.part === 'wing' || p.part === 'elevator').reduce((a, p) => a + p.area, 0);
+  const wingPanels = panels.filter((p) => p.part === 'wing' || p.part === 'elevator');
+  const wingArea = wingPanels.reduce((a, p) => a + p.area, 0);
   const span = 2 * w.halfSpan;
   const ar = (span * span) / wingArea;
   const length = Math.max(w.rootLE, k.fromX) - Math.min(w.rootTE, k.toX);
+
+  // 翼の構造剛性を形状と層の重なり（PLY）から物理的に算出する（片持ち梁モデル）。
+  // - 片翼長さ L (= halfSpan) が長いほど曲げモーメント腕が伸び、剛性は L^2.4 に反比例して低下する。
+  // - 翼根の翼弦長 rootChord と翼根寄りの層重なり rootWingPly が大きいほど断面二次モーメントが増える。
+  // - キール深さ（胴体背骨の折り構造）とウイングレット（翼端リブ）が曲げ・ねじり剛性を補強する。
+  const rootChord = Math.max(0.01, w.rootLE - w.rootTE);
+  const meanWingPly =
+    wingArea > 0 ? wingPanels.reduce((acc, p) => acc + p.ply * p.area, 0) / wingArea : 1;
+  const rootPanels = wingPanels.filter((p) => Math.abs(p.centroid[2]) <= w.halfSpan * 0.5);
+  const rootArea = rootPanels.reduce((acc, p) => acc + p.area, 0);
+  const rootWingPly =
+    rootArea > 0 ? rootPanels.reduce((acc, p) => acc + p.ply * p.area, 0) / rootArea : meanWingPly;
+  const keelDepth = k.depth;
+  const wingletHeight = spec.winglet?.height ?? 0;
+
+  // コピー用紙 A4（64g/m²）相当の基準曲げ剛性スケール [N·m/rad]
+  const PAPER_BEND_SCALE = 0.0024;
+  const keelReinforce = 1 + 12 * keelDepth;
+  const wingletReinforce = 1 + 6 * wingletHeight;
+  const plyFactor = Math.pow(Math.max(1, rootWingPly), 0.75);
+  const bendingStiffness =
+    (PAPER_BEND_SCALE * rootChord * plyFactor * keelReinforce * wingletReinforce) /
+    Math.pow(w.halfSpan, 2.4);
+  // ねじり剛性は翼弦の二乗とスパンの逆数・ウイングレット補強に依存
+  const torsionalStiffness =
+    (0.021 * rootChord * rootChord * Math.pow(Math.max(1, meanWingPly), 0.5) * (1 + 10 * wingletHeight)) /
+    Math.pow(w.halfSpan, 1.5);
+  // 降伏たわみ角：薄く長い翼ほど小さい曲げ角で折り癖がつき、層が厚く翼根が広いほど耐える
+  const yieldAngleRad = Math.max(
+    (4.5 * Math.PI) / 180,
+    Math.min(
+      (20 * Math.PI) / 180,
+      ((5.2 * Math.PI) / 180) * Math.pow(rootChord / w.halfSpan, 0.65) * Math.pow(Math.max(1, rootWingPly) / 2, 0.25),
+    ),
+  );
+  // 固有角振動数 ω_n = sqrt(K_bend / I_wing_flap)
+  const wingFlapInertia = Math.max(1e-7, 0.25 * mass * w.halfSpan * w.halfSpan);
+  const naturalFreq = Math.min(180, Math.sqrt(bendingStiffness / wingFlapInertia));
+  const rigidity: WingRigidity = {
+    bendingStiffness,
+    torsionalStiffness,
+    yieldAngleRad,
+    naturalFreq,
+    dampingRatio: 0.35,
+    halfSpan: w.halfSpan,
+    rootChord,
+    meanWingPly,
+    rootWingPly,
+    keelDepth,
+    wingletHeight,
+  };
+
   return {
     id: spec.id,
     panels,
@@ -238,6 +313,7 @@ function buildPreset(spec: PresetSpec, paper: PaperSpec, noseScale = 1): GliderA
     length,
     elevatorTrim: (spec.elevatorTrimDeg * Math.PI) / 180,
     gripPoint: shift([(k.fromX + k.toX) * 0.5, -k.depth * 0.5, 0]),
+    rigidity,
   };
 }
 

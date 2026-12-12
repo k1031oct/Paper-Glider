@@ -203,3 +203,35 @@ describe('後流（翼端渦）', () => {
     expect(minW).toBeLessThan(-0.05);
   });
 });
+
+describe('投げる瞬間の剛性と形の崩れ', () => {
+  it('形状から算出した曲げ剛性は細身の dart / jet が幅広の glide / squid より高い', () => {
+    expect(PRESETS.dart.rigidity.bendingStiffness).toBeGreaterThan(PRESETS.glide.rigidity.bendingStiffness * 4);
+    expect(PRESETS.jet.rigidity.bendingStiffness).toBeGreaterThan(PRESETS.squid.rigidity.bendingStiffness * 3);
+  });
+
+  it('強く投げたとき glide は dart より大きくたわみ、折り癖（塑性変形）が残留する', () => {
+    const air = new AirField(STAGE_SCHOOLYARD);
+    air.warmUp(30);
+    const run = (id: PresetId, speed: number) => {
+      const s = new FlightSession(STAGE_SCHOOLYARD, air);
+      s.selectPreset(id);
+      s.setAim(1, 0.15, 0);
+      s.release(speed);
+      for (let t = 0; t < 120 && !s.result; t += 1 / 30) s.update(1 / 30);
+      return {
+        distance: s.result!.distance,
+        maxFlex: s.body.maxWingFlexRad,
+        plasticFlex: s.body.wingPlasticFlex,
+      };
+    };
+    const gMid = run('glide', 5.0);
+    const gHard = run('glide', 9.5);
+    const dHard = run('dart', 9.5);
+    expect(gHard.maxFlex).toBeGreaterThan(dHard.maxFlex * 5);
+    expect(Math.abs(gHard.plasticFlex)).toBeGreaterThan((5 * Math.PI) / 180);
+    expect(Math.abs(dHard.plasticFlex)).toBeLessThan((1 * Math.PI) / 180);
+    // 強く投げすぎた glide は中速投擲より距離が落ちる
+    expect(gHard.distance).toBeLessThan(gMid.distance);
+  });
+});

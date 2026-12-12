@@ -149,13 +149,14 @@ export class FlightSession {
   }
 
   /** 離す＝溜めた歪みを持ち手から運動量パルスとして機体へ渡す */
-  public release(): boolean {
-    if (this.phase !== 'aim' || this.powerLevel < 1) {
+  public release(speedOverride?: number): boolean {
+    const hasOverride = typeof speedOverride === 'number' && Number.isFinite(speedOverride) && speedOverride > 0;
+    if (this.phase !== 'aim' || (!hasOverride && this.powerLevel < 1)) {
       this.charge = 0;
       return false;
     }
     const b = this.body;
-    const v = POWER_SPEED[this.powerLevel];
+    const v = hasOverride ? speedOverride : POWER_SPEED[this.powerLevel];
     const dir = qRotate(b.quat, [1, 0, 0]);
     // 運動量 J = m v を PULSE_TIME かけて受け渡す。手の支えで重力を打ち消す分も足す
     const force = add(scale(dir, (b.model.mass * v) / PULSE_TIME), [0, b.model.mass * 9.8, 0]);

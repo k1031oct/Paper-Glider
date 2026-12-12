@@ -8,9 +8,15 @@ import type { GliderAeroModel } from '../sim/GliderModel';
 export class GliderMesh {
   public readonly group = new THREE.Group();
   private readonly elevators: { pivot: THREE.Group; axis: THREE.Vector3 }[] = [];
+  private readonly wingFlexNodes: { pivot: THREE.Group; side: number; spanFrac: number }[] = [];
+  private readonly bendAxis = new THREE.Vector3(1, 0, 0);
+  private readonly twistAxis = new THREE.Vector3(0, 0, 1);
+  private readonly tmpBendQ = new THREE.Quaternion();
+  private readonly tmpTwistQ = new THREE.Quaternion();
 
   constructor(model: GliderAeroModel, material: THREE.Material, edgeColor: number, edgeOpacity = 0.6) {
     const edgeMat = new THREE.LineBasicMaterial({ color: edgeColor, transparent: true, opacity: edgeOpacity });
+    const halfSpan = Math.max(1e-4, model.rigidity.halfSpan);
     for (const p of model.panels) {
       const pts = p.polygon.map((v) => new THREE.Vector3(v[0], v[1], v[2]));
       const pivot = new THREE.Group();
@@ -37,11 +43,30 @@ export class GliderMesh {
       pivot.add(mesh);
       const loop = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(local), edgeMat);
       pivot.add(loop);
-      this.group.add(pivot);
+
+      if (p.part !== 'keel') {
+        const flexPivot = new THREE.Group();
+        flexPivot.add(pivot);
+        this.group.add(flexPivot);
+        const side = p.centroid[2] >= 0 ? 1 : -1;
+        const spanFrac = Math.min(1, Math.abs(p.centroid[2]) / halfSpan);
+        this.wingFlexNodes.push({ pivot: flexPivot, side, spanFrac });
+      } else {
+        this.group.add(pivot);
+      }
     }
   }
 
   public setElevator(angle: number): void {
     for (const e of this.elevators) e.pivot.quaternion.setFromAxisAngle(e.axis, -angle);
+  }
+
+  /** 翼の曲げたわみ角・ねじり角を3Dメッシュへ反映する */
+  public setFlex(flexRad: number, twistRad: number): void {
+    for (const node of this.wingFlexNodes) {
+      this.tmpBendQ.setFromAxisAngle(this.bendAxis, -node.side * flexRad * node.spanFrac);
+      this.tmpTwistQ.setFromAxisAngle(this.twistAxis, twistRad * node.spanFrac);
+      node.pivot.quaternion.copy(this.tmpBendQ).multiply(this.tmpTwistQ);
+    }
   }
 }

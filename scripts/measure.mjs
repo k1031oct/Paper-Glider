@@ -38,6 +38,8 @@ const SWEEP_ELEVATIONS = [
   { label: '35.0deg', rad: (35 * Math.PI) / 180 },
   { label: '55.0deg', rad: (55 * Math.PI) / 180 },
 ];
+// 投げる強さごとの距離・たわみ変化を見るための速度スイープ（ゲーム内 3.5〜9.5 m/s ＋ 高パワー帯 11.5〜16.0 m/s）
+const POWER_SWEEP_SPEEDS = [3.5, 5.0, 6.5, 8.0, 9.5, 11.5, 13.5, 16.0];
 const AIR_TICK = 0.1;
 
 function clamp(v, lo, hi) {
@@ -113,6 +115,7 @@ try {
     const m = PRESETS[id];
     const sm = staticMarginOf(m);
     const trimDeg = (m.elevatorTrim * 180) / Math.PI;
+    const r = m.rigidity;
     presetSpecs.push({
       preset: id,
       mass_g: Number((m.mass * 1000).toFixed(3)),
@@ -122,11 +125,21 @@ try {
       lift_slope: Number(m.liftSlope.toFixed(3)),
       static_margin: Number(sm.toFixed(4)),
       elevator_trim_deg: Number(trimDeg.toFixed(2)),
+      bending_stiffness_Nm_rad: Number(r.bendingStiffness.toFixed(4)),
+      torsional_stiffness_Nm_rad: Number(r.torsionalStiffness.toFixed(4)),
+      yield_angle_deg: Number(((r.yieldAngleRad * 180) / Math.PI).toFixed(2)),
+      natural_freq_rad_s: Number(r.naturalFreq.toFixed(1)),
+      root_chord_mm: Number((r.rootChord * 1000).toFixed(1)),
+      mean_wing_ply: Number(r.meanWingPly.toFixed(2)),
+      root_wing_ply: Number(r.rootWingPly.toFixed(2)),
+      keel_depth_mm: Number((r.keelDepth * 1000).toFixed(1)),
+      winglet_height_mm: Number((r.wingletHeight * 1000).toFixed(1)),
     });
   }
 
   const runs = [];
   const sweepRuns = [];
+  const powerSweepRuns = [];
 
   for (const stage of STAGES) {
     const stageT0 = performance.now();
@@ -135,7 +148,7 @@ try {
     let warmUpRemaining = 26;
     let airAcc = 0;
 
-    // 同一ステージの全 (charge, elevation, preset) を共有 AirField 上でロックステップ実行
+    // 同一ステージの全 (charge, elevation, preset) と高パワー帯速度スイープを共有 AirField 上でロックステップ実行
     const items = [];
     for (const charge of SWEEP_CHARGES) {
       for (const elev of SWEEP_ELEVATIONS) {
@@ -146,15 +159,18 @@ try {
           session.setAim(charge, elev.rad, CONDITION.yawRad);
           const startZ = session.body.pos[2];
           const powerLevel = session.powerLevel;
+          const speedMs = POWER_SPEED[powerLevel];
           const released = session.release();
           if (!released) {
             throw new Error(`release() returned false for stage=${stage.id}, preset=${presetId}, charge=${charge}`);
           }
           items.push({
+            kind: 'grid',
             stage: stage.id,
             presetId,
             charge,
             powerLevel,
+            speedMs,
             elevationLabel: elev.label,
             elevationRad: elev.rad,
             isStandard,
@@ -168,6 +184,40 @@ try {
             doneAtMs: 0,
           });
         }
+      }
+    }
+
+    // 高パワー帯（ゲーム内 9.5 m/s 超）を標準仰角 8.6deg (0.15 rad) で追加測定
+    const extraSpeeds = POWER_SWEEP_SPEEDS.filter((sp) => !POWER_SPEED.includes(sp));
+    for (const speedMs of extraSpeeds) {
+      for (const presetId of PRESET_IDS) {
+        const session = new FlightSession(stage, air);
+        session.selectPreset(presetId);
+        session.setAim(1.0, CONDITION.elevationRad, CONDITION.yawRad);
+        const startZ = session.body.pos[2];
+        const released = session.release(speedMs);
+        if (!released) {
+          throw new Error(`release(${speedMs}) returned false for stage=${stage.id}, preset=${presetId}`);
+        }
+        items.push({
+          kind: 'extra_power',
+          stage: stage.id,
+          presetId,
+          charge: null,
+          powerLevel: null,
+          speedMs,
+          elevationLabel: '8.6deg',
+          elevationRad: CONDITION.elevationRad,
+          isStandard: false,
+          session,
+          startZ,
+          speeds: null,
+          pitches: null,
+          rolls: null,
+          maxAbsRollDeg: 0,
+          maxLatM: 0,
+          doneAtMs: 0,
+        });
       }
     }
 
@@ -219,58 +269,106 @@ try {
       const lastPos = res && res.frames.length > 0 ? res.frames[res.frames.length - 1].pos : s.body.pos;
       const wallMs = it.doneAtMs || stageWallMs;
 
-      const sweepEntry = {
-        stage: it.stage,
-        charge: it.charge,
-        power_level: it.powerLevel,
-        elevation_label: it.elevationLabel,
-        elevation_rad: Number(it.elevationRad.toFixed(4)),
-        preset: it.presetId,
-        distance_m: res ? Number(res.distance.toFixed(2)) : null,
-        max_alt_m: Number((res ? res.maxAltitude : s.maxAltitude).toFixed(2)),
-        flight_time_s: Number(s.flightTime.toFixed(2)),
-        thermal_combo: res ? res.thermalCombo : s.thermalCombo,
-        score: res ? res.score : null,
-        end_reason: res ? res.endReason : 'no_result',
-      };
-      sweepRuns.push(sweepEntry);
+      const maxFlexDeg = Number(((s.body.maxWingFlexRad * 180) / Math.PI).toFixed(2));
+      const plasticFlexDeg = Number(((s.body.wingPlasticFlex * 180) / Math.PI).toFixed(2));
+      const maxTwistDeg = Number(((s.body.maxWingTwistRad * 180) / Math.PI).toFixed(2));
+      const peakMomentMNm = Number((s.body.peakBendMomentNm * 1000).toFixed(3));
 
-      if (it.isStandard) {
-        const speeds = it.speeds;
-        const vStart = speeds.length > 2 ? Math.max(speeds[0], speeds[1], speeds[2]) : (speeds[0] ?? 0);
-        const vMax = speeds.length > 0 ? Math.max(...speeds) : 0;
-        const vMin = speeds.length > 0 ? Math.min(...speeds) : 0;
-        const vAvg = speeds.length > 0 ? speeds.reduce((a, b) => a + b, 0) / speeds.length : 0;
-        const vQ25 = sampleAtFraction(speeds, 0.25);
-        const vQ50 = sampleAtFraction(speeds, 0.5);
-        const vQ75 = sampleAtFraction(speeds, 0.75);
-        const vEnd = speeds.length > 0 ? speeds[speeds.length - 1] : 0;
-
-        runs.push({
+      if (it.kind === 'grid') {
+        const sweepEntry = {
           stage: it.stage,
+          charge: it.charge,
+          power_level: it.powerLevel,
+          speed_ms: it.speedMs,
+          elevation_label: it.elevationLabel,
+          elevation_rad: Number(it.elevationRad.toFixed(4)),
           preset: it.presetId,
-          distance_m: sweepEntry.distance_m,
-          max_alt_m: sweepEntry.max_alt_m,
-          flight_time_s: sweepEntry.flight_time_s,
-          thermal_combo: sweepEntry.thermal_combo,
-          score: sweepEntry.score,
-          end_reason: sweepEntry.end_reason,
-          end_x_m: Number(lastPos[0].toFixed(2)),
-          end_y_m: Number(lastPos[1].toFixed(2)),
-          end_z_m: Number(lastPos[2].toFixed(2)),
-          sim_wall_ms: Number(wallMs.toFixed(1)),
-          pitch_std_deg: Number(stdDev(it.pitches).toFixed(2)),
-          roll_std_deg: Number(stdDev(it.rolls).toFixed(2)),
-          max_abs_roll_deg: Number(it.maxAbsRollDeg.toFixed(2)),
-          max_lat_m: Number(it.maxLatM.toFixed(2)),
-          v_start_ms: Number(vStart.toFixed(2)),
-          v_q25_ms: Number(vQ25.toFixed(2)),
-          v_q50_ms: Number(vQ50.toFixed(2)),
-          v_q75_ms: Number(vQ75.toFixed(2)),
-          v_end_ms: Number(vEnd.toFixed(2)),
-          v_min_ms: Number(vMin.toFixed(2)),
-          v_max_ms: Number(vMax.toFixed(2)),
-          v_avg_ms: Number(vAvg.toFixed(2)),
+          distance_m: res ? Number(res.distance.toFixed(2)) : null,
+          max_alt_m: Number((res ? res.maxAltitude : s.maxAltitude).toFixed(2)),
+          flight_time_s: Number(s.flightTime.toFixed(2)),
+          thermal_combo: res ? res.thermalCombo : s.thermalCombo,
+          score: res ? res.score : null,
+          end_reason: res ? res.endReason : 'no_result',
+          max_flex_deg: maxFlexDeg,
+          plastic_flex_deg: plasticFlexDeg,
+          max_twist_deg: maxTwistDeg,
+          peak_moment_mNm: peakMomentMNm,
+        };
+        sweepRuns.push(sweepEntry);
+
+        if (it.elevationRad === CONDITION.elevationRad) {
+          powerSweepRuns.push({
+            stage: it.stage,
+            speed_ms: it.speedMs,
+            band: 'in_game',
+            preset: it.presetId,
+            distance_m: sweepEntry.distance_m,
+            flight_time_s: sweepEntry.flight_time_s,
+            score: sweepEntry.score,
+            max_flex_deg: maxFlexDeg,
+            plastic_flex_deg: plasticFlexDeg,
+            max_twist_deg: maxTwistDeg,
+            peak_moment_mNm: peakMomentMNm,
+            end_reason: sweepEntry.end_reason,
+          });
+        }
+
+        if (it.isStandard) {
+          const speeds = it.speeds;
+          const vStart = speeds.length > 2 ? Math.max(speeds[0], speeds[1], speeds[2]) : (speeds[0] ?? 0);
+          const vMax = speeds.length > 0 ? Math.max(...speeds) : 0;
+          const vMin = speeds.length > 0 ? Math.min(...speeds) : 0;
+          const vAvg = speeds.length > 0 ? speeds.reduce((a, b) => a + b, 0) / speeds.length : 0;
+          const vQ25 = sampleAtFraction(speeds, 0.25);
+          const vQ50 = sampleAtFraction(speeds, 0.5);
+          const vQ75 = sampleAtFraction(speeds, 0.75);
+          const vEnd = speeds.length > 0 ? speeds[speeds.length - 1] : 0;
+
+          runs.push({
+            stage: it.stage,
+            preset: it.presetId,
+            distance_m: sweepEntry.distance_m,
+            max_alt_m: sweepEntry.max_alt_m,
+            flight_time_s: sweepEntry.flight_time_s,
+            thermal_combo: sweepEntry.thermal_combo,
+            score: sweepEntry.score,
+            end_reason: sweepEntry.end_reason,
+            end_x_m: Number(lastPos[0].toFixed(2)),
+            end_y_m: Number(lastPos[1].toFixed(2)),
+            end_z_m: Number(lastPos[2].toFixed(2)),
+            sim_wall_ms: Number(wallMs.toFixed(1)),
+            pitch_std_deg: Number(stdDev(it.pitches).toFixed(2)),
+            roll_std_deg: Number(stdDev(it.rolls).toFixed(2)),
+            max_abs_roll_deg: Number(it.maxAbsRollDeg.toFixed(2)),
+            max_lat_m: Number(it.maxLatM.toFixed(2)),
+            v_start_ms: Number(vStart.toFixed(2)),
+            v_q25_ms: Number(vQ25.toFixed(2)),
+            v_q50_ms: Number(vQ50.toFixed(2)),
+            v_q75_ms: Number(vQ75.toFixed(2)),
+            v_end_ms: Number(vEnd.toFixed(2)),
+            v_min_ms: Number(vMin.toFixed(2)),
+            v_max_ms: Number(vMax.toFixed(2)),
+            v_avg_ms: Number(vAvg.toFixed(2)),
+            max_flex_deg: maxFlexDeg,
+            plastic_flex_deg: plasticFlexDeg,
+            max_twist_deg: maxTwistDeg,
+            peak_moment_mNm: peakMomentMNm,
+          });
+        }
+      } else {
+        powerSweepRuns.push({
+          stage: it.stage,
+          speed_ms: it.speedMs,
+          band: 'high_power',
+          preset: it.presetId,
+          distance_m: res ? Number(res.distance.toFixed(2)) : null,
+          flight_time_s: Number(s.flightTime.toFixed(2)),
+          score: res ? res.score : null,
+          max_flex_deg: maxFlexDeg,
+          plastic_flex_deg: plasticFlexDeg,
+          max_twist_deg: maxTwistDeg,
+          peak_moment_mNm: peakMomentMNm,
+          end_reason: res ? res.endReason : 'no_result',
         });
       }
     }
@@ -337,6 +435,61 @@ try {
     total_flights: sweepRuns.length,
   };
 
+  // 投げる強さ別スイープ（ゲーム内 3.5〜9.5 m/s ＋ 高パワー帯 11.5〜16.0 m/s、仰角 8.6deg）の集計
+  const powerSweepRankings = [];
+  const powerCurveSummary = [];
+  for (const stage of STAGES) {
+    for (const sp of POWER_SWEEP_SPEEDS) {
+      const group = powerSweepRuns.filter((r) => r.stage === stage.id && r.speed_ms === sp);
+      const distRank = rankByMetric(group, 'distance_m');
+      powerSweepRankings.push({
+        stage: stage.id,
+        speed_ms: sp,
+        band: POWER_SPEED.includes(sp) ? 'in_game' : 'high_power',
+        distance_1st_preset: distRank.firstPresets.join('/'),
+        distance_1st_m: distRank.firstVal,
+        distance_2nd_preset: distRank.secondPresets.join('/'),
+        distance_2nd_m: distRank.secondVal,
+      });
+    }
+    for (const presetId of PRESET_IDS) {
+      const series = POWER_SWEEP_SPEEDS.map((sp) =>
+        powerSweepRuns.find((r) => r.stage === stage.id && r.preset === presetId && r.speed_ms === sp),
+      ).filter(Boolean);
+      let peakRow = null;
+      for (const row of series) {
+        if (typeof row.distance_m === 'number' && (!peakRow || row.distance_m > peakRow.distance_m)) {
+          peakRow = row;
+        }
+      }
+      const inGameMax = series.find((r) => r.speed_ms === 9.5);
+      const topSpeed = series[series.length - 1];
+      powerCurveSummary.push({
+        stage: stage.id,
+        preset: presetId,
+        peak_speed_ms: peakRow ? peakRow.speed_ms : null,
+        peak_distance_m: peakRow ? peakRow.distance_m : null,
+        dist_at_9_5_ms: inGameMax ? inGameMax.distance_m : null,
+        dist_at_max_speed_m: topSpeed ? topSpeed.distance_m : null,
+        delta_from_peak_at_9_5_m:
+          peakRow && inGameMax && typeof inGameMax.distance_m === 'number'
+            ? Number((inGameMax.distance_m - peakRow.distance_m).toFixed(2))
+            : null,
+        delta_from_peak_at_max_m:
+          peakRow && topSpeed && typeof topSpeed.distance_m === 'number'
+            ? Number((topSpeed.distance_m - peakRow.distance_m).toFixed(2))
+            : null,
+        max_flex_at_9_5_deg: inGameMax ? inGameMax.max_flex_deg : null,
+        plastic_flex_at_9_5_deg: inGameMax ? inGameMax.plastic_flex_deg : null,
+        max_flex_at_max_deg: topSpeed ? topSpeed.max_flex_deg : null,
+        plastic_flex_at_max_deg: topSpeed ? topSpeed.plastic_flex_deg : null,
+      });
+    }
+  }
+
+  const uniqueDist1stGrid = Array.from(new Set(sweepRankings.map((r) => r.distance_1st_preset).filter(Boolean)));
+  const uniqueDist1stPower = Array.from(new Set(powerSweepRankings.map((r) => r.distance_1st_preset).filter(Boolean)));
+
   if (jsonOutPath) {
     fs.mkdirSync(path.dirname(jsonOutPath), { recursive: true });
     fs.writeFileSync(
@@ -349,8 +502,17 @@ try {
           sweep: {
             config: sweepConfig,
             first_counts: firstCountList,
+            unique_distance_1st_presets: uniqueDist1stGrid,
             rankings: sweepRankings,
             runs: sweepRuns,
+          },
+          power_sweep: {
+            speeds_ms: POWER_SWEEP_SPEEDS,
+            elevation_rad: CONDITION.elevationRad,
+            unique_distance_1st_presets: uniqueDist1stPower,
+            rankings: powerSweepRankings,
+            curve_summary: powerCurveSummary,
+            runs: powerSweepRuns,
           },
         },
         null,
@@ -369,22 +531,22 @@ try {
   lines.push(`- max_sim_time_sec: ${CONDITION.maxSimTimeSec}`);
   lines.push('');
 
-  lines.push('### 機体プリセット諸元');
-  lines.push('| preset | mass_g | span_mm | length_mm | aspect_ratio | lift_slope | static_margin | elevator_trim_deg |');
-  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  lines.push('### 機体プリセット諸元・構造剛性');
+  lines.push('| preset | mass_g | span_mm | length_mm | aspect_ratio | lift_slope | static_margin | elevator_trim_deg | bending_stiffness_Nm_rad | torsional_stiffness_Nm_rad | yield_angle_deg | natural_freq_rad_s | root_chord_mm | root_wing_ply | keel_depth_mm | winglet_height_mm |');
+  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const p of presetSpecs) {
     lines.push(
-      `| ${p.preset} | ${p.mass_g.toFixed(3)} | ${p.span_mm.toFixed(1)} | ${p.length_mm.toFixed(1)} | ${p.aspect_ratio.toFixed(3)} | ${p.lift_slope.toFixed(3)} | ${p.static_margin.toFixed(4)} | ${p.elevator_trim_deg.toFixed(2)} |`,
+      `| ${p.preset} | ${p.mass_g.toFixed(3)} | ${p.span_mm.toFixed(1)} | ${p.length_mm.toFixed(1)} | ${p.aspect_ratio.toFixed(3)} | ${p.lift_slope.toFixed(3)} | ${p.static_margin.toFixed(4)} | ${p.elevator_trim_deg.toFixed(2)} | ${p.bending_stiffness_Nm_rad.toFixed(4)} | ${p.torsional_stiffness_Nm_rad.toFixed(4)} | ${p.yield_angle_deg.toFixed(2)} | ${p.natural_freq_rad_s.toFixed(1)} | ${p.root_chord_mm.toFixed(1)} | ${p.root_wing_ply.toFixed(2)} | ${p.keel_depth_mm.toFixed(1)} | ${p.winglet_height_mm.toFixed(1)} |`,
     );
   }
   lines.push('');
 
   lines.push('### ステージ × 機体 飛行測定結果（基本）');
-  lines.push('| stage | preset | distance_m | max_alt_m | flight_time_s | thermal_combo | score | end_reason | end_x_m | end_y_m | end_z_m | sim_wall_ms |');
-  lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |');
+  lines.push('| stage | preset | distance_m | max_alt_m | flight_time_s | thermal_combo | score | end_reason | end_x_m | end_y_m | end_z_m | max_flex_deg | plastic_flex_deg | max_twist_deg | peak_moment_mNm | sim_wall_ms |');
+  lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const r of runs) {
     lines.push(
-      `| ${r.stage} | ${r.preset} | ${r.distance_m === null ? 'null' : r.distance_m.toFixed(2)} | ${r.max_alt_m.toFixed(2)} | ${r.flight_time_s.toFixed(2)} | ${r.thermal_combo} | ${r.score === null ? 'null' : r.score} | ${r.end_reason} | ${r.end_x_m.toFixed(2)} | ${r.end_y_m.toFixed(2)} | ${r.end_z_m.toFixed(2)} | ${r.sim_wall_ms.toFixed(1)} |`,
+      `| ${r.stage} | ${r.preset} | ${r.distance_m === null ? 'null' : r.distance_m.toFixed(2)} | ${r.max_alt_m.toFixed(2)} | ${r.flight_time_s.toFixed(2)} | ${r.thermal_combo} | ${r.score === null ? 'null' : r.score} | ${r.end_reason} | ${r.end_x_m.toFixed(2)} | ${r.end_y_m.toFixed(2)} | ${r.end_z_m.toFixed(2)} | ${r.max_flex_deg.toFixed(2)} | ${r.plastic_flex_deg.toFixed(2)} | ${r.max_twist_deg.toFixed(2)} | ${r.peak_moment_mNm.toFixed(3)} | ${r.sim_wall_ms.toFixed(1)} |`,
     );
   }
   lines.push('');
@@ -399,12 +561,52 @@ try {
   }
   lines.push('');
 
+  lines.push('### 投げる強さごとの距離・たわみ変化（ゲーム内 3.5〜9.5 m/s ＋ 高パワー帯 11.5〜16.0 m/s / 仰角 8.6deg）');
+  lines.push(`- speeds_ms: ${POWER_SWEEP_SPEEDS.join(', ')}`);
+  lines.push(`- unique_distance_1st_presets (${uniqueDist1stPower.length}): ${uniqueDist1stPower.join(', ')}`);
+  lines.push('');
+  lines.push('#### 強さごとの1位・2位表（ステージ × 初速）');
+  lines.push('| stage | speed_ms | band | dist_1st | dist_1st_m | dist_2nd | dist_2nd_m |');
+  lines.push('| --- | ---: | --- | --- | ---: | --- | ---: |');
+  for (const r of powerSweepRankings) {
+    lines.push(
+      `| ${r.stage} | ${r.speed_ms.toFixed(1)} | ${r.band} | ${r.distance_1st_preset} | ${r.distance_1st_m === null ? 'null' : r.distance_1st_m.toFixed(2)} | ${r.distance_2nd_preset} | ${r.distance_2nd_m === null ? 'null' : r.distance_2nd_m.toFixed(2)} |`,
+    );
+  }
+  lines.push('');
+
+  lines.push('#### 機体ごとのピーク初速・頭打ち／低下サマリ（ステージ × 機体）');
+  lines.push('| stage | preset | peak_speed_ms | peak_dist_m | dist_9.5ms | Δfrom_peak_9.5m | dist_16.0ms | Δfrom_peak_16.0m | max_flex_9.5deg | plastic_9.5deg | max_flex_16.0deg | plastic_16.0deg |');
+  lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for (const s of powerCurveSummary) {
+    lines.push(
+      `| ${s.stage} | ${s.preset} | ${s.peak_speed_ms === null ? 'null' : s.peak_speed_ms.toFixed(1)} | ${s.peak_distance_m === null ? 'null' : s.peak_distance_m.toFixed(2)} | ${s.dist_at_9_5_ms === null ? 'null' : s.dist_at_9_5_ms.toFixed(2)} | ${s.delta_from_peak_at_9_5_m === null ? 'null' : s.delta_from_peak_at_9_5_m.toFixed(2)} | ${s.dist_at_max_speed_m === null ? 'null' : s.dist_at_max_speed_m.toFixed(2)} | ${s.delta_from_peak_at_max_m === null ? 'null' : s.delta_from_peak_at_max_m.toFixed(2)} | ${s.max_flex_at_9_5_deg === null ? 'null' : s.max_flex_at_9_5_deg.toFixed(2)} | ${s.plastic_flex_at_9_5_deg === null ? 'null' : s.plastic_flex_at_9_5_deg.toFixed(2)} | ${s.max_flex_at_max_deg === null ? 'null' : s.max_flex_at_max_deg.toFixed(2)} | ${s.plastic_flex_at_max_deg === null ? 'null' : s.plastic_flex_at_max_deg.toFixed(2)} |`,
+    );
+  }
+  lines.push('');
+
+  for (const stage of STAGES) {
+    lines.push(`#### 強さ別 距離・たわみ一覧（${stage.id}）`);
+    lines.push(`| preset | ${POWER_SWEEP_SPEEDS.map((sp) => `${sp.toFixed(1)}m/s (dist / flex / plastic)`).join(' | ')} |`);
+    lines.push(`| --- | ${POWER_SWEEP_SPEEDS.map(() => '---').join(' | ')} |`);
+    for (const presetId of PRESET_IDS) {
+      const cells = POWER_SWEEP_SPEEDS.map((sp) => {
+        const row = powerSweepRuns.find((r) => r.stage === stage.id && r.preset === presetId && r.speed_ms === sp);
+        if (!row) return 'n/a';
+        return `${row.distance_m === null ? 'null' : row.distance_m.toFixed(1)}m / ${row.max_flex_deg.toFixed(1)}° / ${row.plastic_flex_deg.toFixed(1)}°`;
+      });
+      lines.push(`| ${presetId} | ${cells.join(' | ')} |`);
+    }
+    lines.push('');
+  }
+
   lines.push('### 投擲条件スイープ測定条件');
   lines.push(`- charges (powerLevel 1..5): ${SWEEP_CHARGES.join(', ')} (speed_ms: ${SWEEP_CHARGES.map((_, i) => POWER_SPEED[i + 1]).join(', ')})`);
   lines.push(`- elevations: ${SWEEP_ELEVATIONS.map((e) => `${e.label} (${e.rad.toFixed(4)} rad)`).join(', ')}`);
   lines.push(`- yaw_rad: ${CONDITION.yawRad}`);
   lines.push(`- total_stage_conditions: ${sweepConfig.total_stage_conditions} (${STAGES.length} stages × ${sweepConfig.total_conditions} conditions)`);
   lines.push(`- total_flights: ${sweepConfig.total_flights}`);
+  lines.push(`- unique_distance_1st_presets (${uniqueDist1stGrid.length}): ${uniqueDist1stGrid.join(', ')}`);
   lines.push('');
 
   lines.push('### 機体ごとの1位回数（条件 × ステージ 全75組合せ）');
@@ -429,12 +631,12 @@ try {
 
   for (const stage of STAGES) {
     lines.push(`### スイープ詳細（${stage.id}）`);
-    lines.push('| charge | elevation | preset | distance_m | flight_time_s | score | thermal_combo | end_reason |');
-    lines.push('| ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |');
+    lines.push('| charge | elevation | preset | distance_m | flight_time_s | score | thermal_combo | max_flex_deg | plastic_flex_deg | max_twist_deg | end_reason |');
+    lines.push('| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
     for (const r of sweepRuns) {
       if (r.stage !== stage.id) continue;
       lines.push(
-        `| ${r.charge.toFixed(1)} | ${r.elevation_label} | ${r.preset} | ${r.distance_m === null ? 'null' : r.distance_m.toFixed(2)} | ${r.flight_time_s.toFixed(2)} | ${r.score === null ? 'null' : r.score} | ${r.thermal_combo} | ${r.end_reason} |`,
+        `| ${r.charge.toFixed(1)} | ${r.elevation_label} | ${r.preset} | ${r.distance_m === null ? 'null' : r.distance_m.toFixed(2)} | ${r.flight_time_s.toFixed(2)} | ${r.score === null ? 'null' : r.score} | ${r.thermal_combo} | ${r.max_flex_deg.toFixed(2)} | ${r.plastic_flex_deg.toFixed(2)} | ${r.max_twist_deg.toFixed(2)} | ${r.end_reason} |`,
       );
     }
     lines.push('');

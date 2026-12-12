@@ -36,6 +36,12 @@ export interface ExternalPulse {
 /** ヒンジが押し戻され始める速度² と、効きが半分になる追加の速度²（m²/s²） */
 const HINGE_FREE_V2 = 30;
 const HINGE_FLEX_V2 = 25;
+/** 翼の最大たわみ角・最大塑性角・最大ねじり角 [rad] */
+const MAX_WING_FLEX = (50 * Math.PI) / 180;
+const MAX_PLASTIC_FLEX = (32 * Math.PI) / 180;
+const MAX_WING_TWIST = (10 * Math.PI) / 180;
+/** 降伏超過分が折り癖（塑性変形）として定着する速度 [1/s] */
+const PLASTIC_YIELD_RATE = 14;
 
 export class GliderBody {
   public pos: V3 = [0, 0, 0];
@@ -45,6 +51,18 @@ export class GliderBody {
   public omega: V3 = [0, 0, 0];
   /** エレベーター角（後縁上げが正、rad） */
   public elevator = 0;
+  /** 翼の現在の総たわみ角（正＝翼端が上へ反り上がる、rad） */
+  public wingFlex = 0;
+  /** 弾性たわみ角速度（rad/s） */
+  public wingFlexVel = 0;
+  /** 降伏後に残留した折り癖（塑性たわみ角、rad） */
+  public wingPlasticFlex = 0;
+  /** 翼端のねじり角（正＝後縁めくれ／ウォッシュアウト方向、rad） */
+  public wingTwist = 0;
+  /** 測定用：飛行中の最大絶対たわみ角・最大ねじり角・最大曲げモーメント */
+  public maxWingFlexRad = 0;
+  public maxWingTwistRad = 0;
+  public peakBendMomentNm = 0;
   /**
    * 紙の折り目ヒンジは柔らかいので、速いと風圧でエレベーターが押し戻されて平らに近づく。
    * 巡航速度（〜5.5 m/s）まではほぼ指令どおり、強く投げた直後は効きが弱まり、急な宙返りを防ぐ。
@@ -69,13 +87,39 @@ export class GliderBody {
     this.elevator = model.elevatorTrim;
   }
 
-  /** パネルの現在形（エレベーターの折り目角を反映） */
+  /** パネルの現在形（エレベーターの折り目角と翼のたわみ・ねじりを反映） */
   public panelGeometry(p: AeroPanel): { c: V3; n: V3; d: V3 } {
-    if (!p.hinge || p.part !== 'elevator') return { c: p.centroid, n: p.normal, d: p.chordDir };
-    // 後縁上げ（elevator > 0）は、翼幅軸まわりに -elevator 回す
-    const q = qFromAxisAngle(p.hinge.axis, -this.effectiveElevator());
-    const c = add(p.hinge.point, qRotate(q, sub(p.centroid, p.hinge.point)));
-    return { c, n: qRotate(q, p.normal), d: qRotate(q, p.chordDir) };
+    let c = p.centroid;
+    let n = p.normal;
+    let d = p.chordDir;
+    if (p.hinge && p.part === 'elevator') {
+      // 後縁上げ（elevator > 0）は、翼幅軸まわりに -elevator 回す
+      const q = qFromAxisAngle(p.hinge.axis, -this.effectiveElevator());
+      c = add(p.hinge.point, qRotate(q, sub(c, p.hinge.point)));
+      n = qRotate(q, n);
+      d = qRotate(q, d);
+    }
+    if (p.part !== 'keel' && (Math.abs(this.wingFlex) > 1e-6 || Math.abs(this.wingTwist) > 1e-6)) {
+      const halfSpan = Math.max(1e-4, this.model.rigidity.halfSpan);
+      const u = Math.min(1, Math.abs(c[2]) / halfSpan);
+      const side = c[2] >= 0 ? 1 : -1;
+      if (Math.abs(this.wingFlex) > 1e-6) {
+        // 左右対称に翼端が上へ反り上がる曲げ回転（前後軸 [1,0,0] まわり）
+        const qBend = qFromAxisAngle([1, 0, 0], -side * this.wingFlex * u);
+        const rel: V3 = [0, c[1], c[2]];
+        const r = qRotate(qBend, rel);
+        c = [c[0] + r[0], r[1], r[2]];
+        n = qRotate(qBend, n);
+        d = qRotate(qBend, d);
+      }
+      if (Math.abs(this.wingTwist) > 1e-6) {
+        // 高負荷・折り崩れによる翼端のねじり（キャンバー崩れ・迎角低下、翼幅軸 [0,0,1] まわり）
+        const qTwist = qFromAxisAngle([0, 0, 1], this.wingTwist * u);
+        n = qRotate(qTwist, n);
+        d = qRotate(qTwist, d);
+      }
+    }
+    return { c, n, d };
   }
 
   public bodyToWorld(v: V3): V3 {
@@ -90,6 +134,9 @@ export class GliderBody {
     const velB = qRotateInv(this.quat, this.vel);
     let sepSum = 0;
     let sepArea = 0;
+    let aeroBendMomentSum = 0;
+    // たわみ・折り崩れによる追加の形状・フラッター抗力
+    const flexDrag = 0.45 * this.wingFlex * this.wingFlex + 1.1 * this.wingPlasticFlex * this.wingPlasticFlex;
     for (let i = 0; i < m.panels.length; i++) {
       const p = m.panels[i];
       const { c, n, d } = this.panelGeometry(p);
@@ -117,13 +164,17 @@ export class GliderBody {
       const cn = (1 - s) * fAtt + s * fSep;
       const q = 0.5 * AIR_DENSITY * p.area;
       const fn = scale(n, -q * V2 * cn);
+      if (p.part !== 'keel') {
+        aeroBendMomentSum += fn[1] * Math.abs(c[2]);
+      }
       const vt = sub(vRel, scale(n, vn));
-      const ff = scale(vt, -q * V * SKIN_FRICTION);
-      const f = add(fn, ff);
+      const ffSkin = scale(vt, -q * V * SKIN_FRICTION);
+      const ffFlex = p.part === 'keel' ? ([0, 0, 0] as V3) : scale(vt, -q * V * flexDrag);
+      const f = add(fn, ffSkin);
       // 作用点：付着流は 1/4 翼弦、剥離すると翼弦の中央へ（→ 失速で機首が下がる）
       const pt = sub(c, scale(d, p.chord * 0.25 * (1 - s)));
-      fB = add(fB, f);
-      tB = add(tB, cross(pt, f));
+      fB = add(fB, add(f, ffFlex));
+      tB = add(tB, add(cross(pt, f), cross(p.centroid, ffFlex)));
     }
     this.meanSeparation = sepArea > 0 ? sepSum / sepArea : 0;
     this.airspeed = Math.hypot(...sub(this.vel, air(this.pos, this.airTmp)));
@@ -138,6 +189,59 @@ export class GliderBody {
       fExtW = add(fExtW, scale(pulse.force, k));
       tB = add(tB, cross(pulse.point, qRotateInv(this.quat, scale(pulse.force, k))));
     }
+
+    // 投擲時の慣性・座屈負荷と飛行中の空力曲げモーメントから、翼の弾塑性たわみ・ねじりを更新
+    const rig = m.rigidity;
+    const mAeroBend = 0.5 * aeroBendMomentSum;
+    const aExtB = qRotateInv(this.quat, scale(fExtW, 1 / m.mass));
+    const aFwd = Math.max(0, aExtB[0]);
+    // 投擲パルス中の加速負荷：キールを押す力で片翼に働く慣性曲げ・座屈モーメント
+    // 低速投擲では線形弾性に留まり、高加速域では紙の座屈により非線形に増加する
+    const wingHalfMass = 0.35 * m.mass;
+    const wingArm = 0.45 * rig.halfSpan;
+    const mThrowBend = wingHalfMass * aFwd * wingArm * (0.45 + Math.pow(aFwd / 115, 2));
+    const totalBendMoment = mAeroBend + mThrowBend;
+    if (Math.abs(totalBendMoment) > this.peakBendMomentNm) {
+      this.peakBendMomentNm = Math.abs(totalBendMoment);
+    }
+
+    let elastic = this.wingFlex - this.wingPlasticFlex;
+    const targetElastic = Math.max(
+      -MAX_WING_FLEX,
+      Math.min(MAX_WING_FLEX, totalBendMoment / rig.bendingStiffness),
+    );
+    const flexAcc =
+      rig.naturalFreq * rig.naturalFreq * (targetElastic - elastic) -
+      2 * rig.dampingRatio * rig.naturalFreq * this.wingFlexVel;
+    this.wingFlexVel += flexAcc * dt;
+    elastic += this.wingFlexVel * dt;
+
+    // 降伏角を超えた分は紙の折り癖（塑性変形）として不可逆に加算される
+    const absElastic = Math.abs(elastic);
+    if (absElastic > rig.yieldAngleRad) {
+      const excess = absElastic - rig.yieldAngleRad;
+      const dPlastic = Math.sign(elastic) * excess * Math.min(1, PLASTIC_YIELD_RATE * dt);
+      const nextPlastic = Math.max(-MAX_PLASTIC_FLEX, Math.min(MAX_PLASTIC_FLEX, this.wingPlasticFlex + dPlastic));
+      const applied = nextPlastic - this.wingPlasticFlex;
+      this.wingPlasticFlex = nextPlastic;
+      elastic -= applied;
+    }
+    this.wingFlex = Math.max(-MAX_WING_FLEX, Math.min(MAX_WING_FLEX, this.wingPlasticFlex + elastic));
+
+    // 翼端ねじり（巡航動圧を超える高速域での空力ねじり＋降伏後の折り癖連成）
+    const qExcess = Math.max(0, 0.5 * AIR_DENSITY * this.airspeed * this.airspeed - 18);
+    const yieldMoment = rig.bendingStiffness * rig.yieldAngleRad;
+    const twistMoment =
+      0.025 * qExcess * rig.halfSpan * rig.rootChord * rig.rootChord * (0.15 + Math.abs(this.wingFlex)) +
+      0.03 * Math.max(0, Math.abs(totalBendMoment) - yieldMoment * 0.6);
+    const targetTwist = Math.min(
+      MAX_WING_TWIST,
+      twistMoment / rig.torsionalStiffness + 0.14 * Math.abs(this.wingPlasticFlex),
+    );
+    this.wingTwist += (targetTwist - this.wingTwist) * Math.min(1, 28 * dt);
+
+    if (Math.abs(this.wingFlex) > this.maxWingFlexRad) this.maxWingFlexRad = Math.abs(this.wingFlex);
+    if (Math.abs(this.wingTwist) > this.maxWingTwistRad) this.maxWingTwistRad = Math.abs(this.wingTwist);
 
     const fAeroW = qRotate(this.quat, fB);
     this.lastAeroForce = fAeroW;
