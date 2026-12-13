@@ -338,12 +338,14 @@ md.push(`- overall_status: ${overallStatus}`);
 md.push(`- previous_report: ${prevBaseline ? prevBaseline.report_file : '(none)'}`);
 md.push('');
 
-md.push('## 投げる瞬間の剛性：事前確認と実装仕様');
-md.push('- 実装前の剛性有無（コミット `8213743` / `483e6f8` 時点の確認）: 投げる瞬間の剛性および翼のたわみ・形の崩れは未実装。`FlightSession.release()` は `POWER_SPEED`（3.5〜9.5 m/s）に応じた運動量を `PULSE_TIME=0.06s` かけて重心 `[0,0,0]` に与えるのみであり、`GliderBody.ts` には飛行中の動圧でエレベーター角を押し戻す全機体共通の `effectiveElevator()`（`HINGE_FREE_V2=30`, `HINGE_FLEX_V2=25`）のみが存在していた。');
-md.push('- 今回実装した剛性モデル:');
-md.push('  - `src/sim/GliderModel.ts`: 各機体の形状（`halfSpan`, `rootChord`, `rootWingPly`, `meanWingPly`, `keelDepth`, `wingletHeight`）から片持ち梁ベースで `bendingStiffness`, `torsionalStiffness`, `yieldAngleRad`, `naturalFreq` を自動算出。');
-md.push('  - `src/sim/GliderBody.ts`: 投擲パルス中の加速による慣性・座屈曲げモーメントと飛行中の空力曲げモーメントから、弾塑性たわみ（`wingFlex`, 降伏超過分が残留する `wingPlasticFlex`）および翼端ねじり（`wingTwist`）を毎ステップ更新し、翼パネルの法線・位置・追加抗力（`flexDrag`）へ反映。');
-md.push('  - `src/render/GliderMesh.ts` / `src/render/Scene3D.ts`: `wingFlex` / `wingTwist` を3D翼メッシュへ反映（リプレイ記録形式は既存互換を維持）。');
+md.push('## 物理モデル実装仕様（剛性・形状ごとの空力特性）');
+md.push('- 翼剛性・弾塑性たわみ（コミット `b4f0e35` 以降）:');
+md.push('  - `src/sim/GliderModel.ts`: 各機体の形状（`halfSpan`, `rootChord`, `rootWingPly`, `meanWingPly`, `keelDepth`, `wingletHeight`）から片持ち梁ベースで `bendingStiffness`, `torsionalStiffness`, `yieldAngleRad`, `naturalFreq` を算出。');
+md.push('  - `src/sim/GliderBody.ts`: 投擲パルスの慣性・座屈曲げモーメントと飛行中の空力曲げモーメントから、弾塑性たわみ（`wingFlex`, `wingPlasticFlex`）および翼端ねじり（`wingTwist`）を更新し、パネルの法線・位置・追加抗力（`flexDrag`）へ反映。');
+md.push('- 形状由来の空力メカニズム:');
+md.push('  - `src/sim/GliderModel.ts`: ウイングレットのエンドプレート効果による有効アスペクト比（`effectiveAspectRatio`）と横流れ遮断率（`wingletFactor`）、前縁後退角（`sweepRad`）・テーパー比（`taperRatio`）・実効摩擦抗力係数（`skinFriction`）、翼根折り重なり厚み（`rootWingPly`）に基づく失速開始角（`stallStart`）・剥離遷移幅（`stallWidth`）を形状から自動算出。');
+md.push('  - `src/sim/GliderBody.ts`: 有限翼の有効アスペクト比による誘導抗力低減（前縁吸引）、高速域の強後退デルタ翼の前縁渦揚力・渦吸引、横滑り時の翼端クロスフロー損失（ウイングレットによる遮断）をパネル空力へ反映。');
+md.push('  - `src/sim/Stage.ts`: 既存3ステージの風特性を調整（`schoolyard`: `[0.55, 0, 0.1]`, `yard`: `[1.1, 0, -0.5]`, `gym`: `[0.9, 0, 1.8]`）。');
 md.push('');
 
 md.push('## 実行サマリ');
@@ -516,12 +518,12 @@ if (!prevBaseline) {
   if (Array.isArray(prevFirstCounts) && Array.isArray(currFirstCounts) && prevFirstCounts.length > 0) {
     const prevFcMap = new Map(prevFirstCounts.map((c) => [c.preset, c]));
     md.push('### 投擲条件スイープ 1位回数差分（全75組合せ）');
-    md.push('| preset | prev_dist_1st | curr_dist_1st | Δdist_1st | prev_score_1st | curr_score_1st | Δscore_1st |');
-    md.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: |');
+    md.push('| preset | prev_dist_1st | curr_dist_1st | Δdist_1st | prev_score_1st | curr_score_1st | Δscore_1st | prev_time_1st | curr_time_1st | Δtime_1st |');
+    md.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
     for (const c of currFirstCounts) {
       const p = prevFcMap.get(c.preset);
       md.push(
-        `| ${c.preset} | ${p?.distance_1st_total ?? 'n/a'} | ${c.distance_1st_total} | ${fmtSigned(c.distance_1st_total, p?.distance_1st_total, 0)} | ${p?.score_1st_total ?? 'n/a'} | ${c.score_1st_total} | ${fmtSigned(c.score_1st_total, p?.score_1st_total, 0)} |`,
+        `| ${c.preset} | ${p?.distance_1st_total ?? 'n/a'} | ${c.distance_1st_total} | ${fmtSigned(c.distance_1st_total, p?.distance_1st_total, 0)} | ${p?.score_1st_total ?? 'n/a'} | ${c.score_1st_total} | ${fmtSigned(c.score_1st_total, p?.score_1st_total, 0)} | ${p?.flight_time_1st_total ?? 'n/a'} | ${c.flight_time_1st_total ?? 'n/a'} | ${fmtSigned(c.flight_time_1st_total, p?.flight_time_1st_total, 0)} |`,
       );
     }
     md.push('');

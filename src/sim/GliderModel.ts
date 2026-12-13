@@ -45,9 +45,26 @@ export interface GliderAeroModel {
   readonly panels: readonly AeroPanel[];
   readonly mass: number;
   readonly inertia: M3;
-  /** 翼の揚力傾斜（アスペクト比から算出：a = 2πAR / (2 + AR)） */
+  /** 翼の揚力傾斜（ウイングレットのエンドプレート効果を含む有効アスペクト比から算出） */
   readonly liftSlope: number;
   readonly aspectRatio: number;
+  /** ウイングレットの翼端渦抑制を含む有効アスペクト比 */
+  readonly effectiveAspectRatio: number;
+  /** 翼端ウイングレットによる横流れ遮断率（0〜1） */
+  readonly wingletFactor: number;
+  /** 前縁後退角 [rad] */
+  readonly sweepRad: number;
+  /** テーパー比（翼端翼弦 / 翼根翼弦） */
+  readonly taperRatio: number;
+  /** 前縁折り厚みと後退角から決まる失速開始角 [rad] */
+  readonly stallStart: number;
+  /** 剥離遷移幅 [rad] */
+  readonly stallWidth: number;
+  /** 後退角・テーパーに応じた実効表面摩擦抗力係数 */
+  readonly skinFriction: number;
+  /** エレベーター折り目ヒンジの剛性パラメータ（押し戻し開始速度²・半減追加速度²） */
+  readonly hingeFreeV2: number;
+  readonly hingeFlexV2: number;
   readonly span: number;
   readonly length: number;
   /** エレベーターの初期トリム（後縁上げ、rad） */
@@ -256,6 +273,9 @@ function buildPreset(spec: PresetSpec, paper: PaperSpec, noseScale = 1): GliderA
   // - 翼根の翼弦長 rootChord と翼根寄りの層重なり rootWingPly が大きいほど断面二次モーメントが増える。
   // - キール深さ（胴体背骨の折り構造）とウイングレット（翼端リブ）が曲げ・ねじり剛性を補強する。
   const rootChord = Math.max(0.01, w.rootLE - w.rootTE);
+  const tipChord = Math.max(0.005, w.tipLE - w.tipTE);
+  const taperRatio = Math.min(1, tipChord / rootChord);
+  const sweepRad = Math.atan2(Math.max(0, w.rootLE - w.tipLE), Math.max(0.01, w.halfSpan));
   const meanWingPly =
     wingArea > 0 ? wingPanels.reduce((acc, p) => acc + p.ply * p.area, 0) / wingArea : 1;
   const rootPanels = wingPanels.filter((p) => Math.abs(p.centroid[2]) <= w.halfSpan * 0.5);
@@ -264,6 +284,21 @@ function buildPreset(spec: PresetSpec, paper: PaperSpec, noseScale = 1): GliderA
     rootArea > 0 ? rootPanels.reduce((acc, p) => acc + p.ply * p.area, 0) / rootArea : meanWingPly;
   const keelDepth = k.depth;
   const wingletHeight = spec.winglet?.height ?? 0;
+
+  // ウイングレットのエンドプレート効果（Hoerner 近似）：翼端渦の回り込みを抑え有効アスペクト比を高める
+  const effectiveAspectRatio = ar * (1 + 2.4 * (wingletHeight / Math.max(0.05, span)));
+  const wingletFactor = Math.min(1, (wingletHeight / Math.max(0.05, span)) * 7);
+
+  // 前縁の折り重なり厚み（rootWingPly）と後退角から失速開始角と剥離遷移幅を算出
+  // 層が厚く前縁が丸いほど高迎角まで付着流が保たれ、失速が穏やかになる（基準は 12° / 8°）
+  const plyExcess = Math.max(0, rootWingPly - 2.2);
+  const sweepStallBonus = Math.pow(Math.sin(sweepRad), 2) * ((2.0 * Math.PI) / 180);
+  const stallStart = ((12.0 + Math.min(3.5, plyExcess) * 2.0) * Math.PI) / 180 + sweepStallBonus;
+  const stallWidth = ((8.0 + Math.min(3.5, plyExcess) * 1.4) * Math.PI) / 180;
+
+  // 後退角と先細り（低テーパー比）による形状・干渉摩擦抗力の低減
+  const sinSweep = Math.sin(sweepRad);
+  const skinFriction = 0.015 * (1 - 0.14 * sinSweep * sinSweep * (1 - taperRatio));
 
   // コピー用紙 A4（64g/m²）相当の基準曲げ剛性スケール [N·m/rad]
   const PAPER_BEND_SCALE = 0.0024;
@@ -302,13 +337,26 @@ function buildPreset(spec: PresetSpec, paper: PaperSpec, noseScale = 1): GliderA
     wingletHeight,
   };
 
+  // エレベーター折り目ヒンジの剛性（巡航域までは指令どおり、高速域では風圧で押し戻されて宙返りを防ぐ）
+  const hingeFreeV2 = 30;
+  const hingeFlexV2 = 25;
+
   return {
     id: spec.id,
     panels,
     mass,
     inertia: I,
     aspectRatio: ar,
-    liftSlope: (2 * Math.PI * ar) / (2 + ar),
+    effectiveAspectRatio,
+    wingletFactor,
+    sweepRad,
+    taperRatio,
+    stallStart,
+    stallWidth,
+    skinFriction,
+    hingeFreeV2,
+    hingeFlexV2,
+    liftSlope: (2 * Math.PI * effectiveAspectRatio) / (2 + effectiveAspectRatio),
     span,
     length,
     elevatorTrim: (spec.elevatorTrimDeg * Math.PI) / 180,

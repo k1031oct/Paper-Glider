@@ -33,9 +33,6 @@ export interface ExternalPulse {
  * 揚力と抗力を別の式で書かず、パネルの向きと相対風だけで法線力が決まるので、
  * 上反角の横安定・キールの方向安定・重心位置による縦安定・失速時の機首下げが形から出る。
  */
-/** ヒンジが押し戻され始める速度² と、効きが半分になる追加の速度²（m²/s²） */
-const HINGE_FREE_V2 = 30;
-const HINGE_FLEX_V2 = 25;
 /** 翼の最大たわみ角・最大塑性角・最大ねじり角 [rad] */
 const MAX_WING_FLEX = (50 * Math.PI) / 180;
 const MAX_PLASTIC_FLEX = (32 * Math.PI) / 180;
@@ -69,7 +66,7 @@ export class GliderBody {
    */
   public effectiveElevator(): number {
     const v2 = this.airspeed * this.airspeed;
-    return this.elevator / (1 + Math.max(0, v2 - HINGE_FREE_V2) / HINGE_FLEX_V2);
+    return this.elevator / (1 + Math.max(0, v2 - this.model.hingeFreeV2) / this.model.hingeFlexV2);
   }
   public frozen = true;
   public readonly panelStates: PanelState[];
@@ -137,6 +134,16 @@ export class GliderBody {
     let aeroBendMomentSum = 0;
     // たわみ・折り崩れによる追加の形状・フラッター抗力
     const flexDrag = 0.45 * this.wingFlex * this.wingFlex + 1.1 * this.wingPlasticFlex * this.wingPlasticFlex;
+    const sinSweep = Math.sin(m.sweepRad);
+    const tanSweep = Math.tan(m.sweepRad);
+    const deltaFactor = Math.pow(sinSweep, 3) * (1 - m.taperRatio);
+    // 強後退・鋭テーパーの細長デルタ翼係数（tan(sweep) > 2.0 の極端な後退翼で高速渦吸引が立ち上がる）
+    const sharpDelta =
+      Math.pow(Math.max(0, (tanSweep - 2.0) / 1.0), 1.5) * (1 - m.taperRatio);
+    // 有限翼の有効アスペクト比による誘導抗力低減（ウイングレット付きは翼端渦ロスがさらに小さい）
+    const arSuction =
+      Math.max(0, (m.effectiveAspectRatio - 1.2) / (m.effectiveAspectRatio + 2.0)) *
+      (1 + 1.85 * m.wingletFactor);
     for (let i = 0; i < m.panels.length; i++) {
       const p = m.panels[i];
       const { c, n, d } = this.panelGeometry(p);
@@ -152,14 +159,22 @@ export class GliderBody {
       const sinA = Math.max(-1, Math.min(1, vn / V));
       const alpha = Math.asin(Math.abs(sinA));
       const cosA = Math.sqrt(Math.max(0, 1 - sinA * sinA));
-      const s = Math.max(0, Math.min(1, (alpha - STALL_START) / STALL_WIDTH));
+      const s = Math.max(0, Math.min(1, (alpha - m.stallStart) / m.stallWidth));
       const st = this.panelStates[i];
       st.separation = s;
       st.alpha = alpha;
       sepSum += s * p.area;
       sepArea += p.area;
-      // 法線力係数：付着流（揚力傾斜 a）と剥離流（平板）のブレンド
-      const fAtt = m.liftSlope * sinA * cosA;
+      // 横滑り時の翼端クロスフロー損失（ウイングレットがあるほど遮断される）
+      const latRatio2 = (vRel[2] * vRel[2]) / V2;
+      const isWing = p.part === 'wing' || p.part === 'elevator';
+      const crossLiftKeep = isWing ? Math.max(0.45, 1 - 0.45 * (1 - m.wingletFactor) * latRatio2) : 1;
+      const highSpeedFactor = Math.min(1.8, Math.max(0.1, (V - 4.2) / 3.8));
+      // 法線力係数：付着流（揚力傾斜 a）＋高速域のデルタ前縁渦揚力と剥離流（平板）のブレンド
+      const vortexCn = isWing
+        ? 0.42 * deltaFactor * highSpeedFactor * sinA * Math.abs(sinA) * cosA
+        : 0;
+      const fAtt = (m.liftSlope * sinA * cosA + vortexCn) * crossLiftKeep;
       const fSep = 1.95 * sinA * (0.55 + 0.45 * Math.abs(sinA));
       const cn = (1 - s) * fAtt + s * fSep;
       const q = 0.5 * AIR_DENSITY * p.area;
@@ -168,12 +183,21 @@ export class GliderBody {
         aeroBendMomentSum += fn[1] * Math.abs(c[2]);
       }
       const vt = sub(vRel, scale(n, vn));
-      const ffSkin = scale(vt, -q * V * SKIN_FRICTION);
+      const crossDrag = isWing ? 0.95 * (1 - m.wingletFactor) * latRatio2 : 0;
+      const ffSkin = scale(vt, -q * V * (m.skinFriction + crossDrag));
+      // 前縁吸引（有限翼の誘導抗力低減＋高速域の細長デルタ渦吸引）
+      let suctionMag = 0;
+      if (p.part === 'wing') {
+        const deltaSuction = 1.25 * sharpDelta * highSpeedFactor;
+        const wingSuction = 0.65 * arSuction * crossLiftKeep;
+        suctionMag = q * V2 * (1 - s) * (deltaSuction + wingSuction) * sinA * sinA;
+      }
+      const fSuction = suctionMag > 0 ? scale(d, -suctionMag) : ([0, 0, 0] as V3);
       const ffFlex = p.part === 'keel' ? ([0, 0, 0] as V3) : scale(vt, -q * V * flexDrag);
       const f = add(fn, ffSkin);
       // 作用点：付着流は 1/4 翼弦、剥離すると翼弦の中央へ（→ 失速で機首が下がる）
       const pt = sub(c, scale(d, p.chord * 0.25 * (1 - s)));
-      fB = add(fB, add(f, ffFlex));
+      fB = add(fB, add(add(f, ffFlex), fSuction));
       tB = add(tB, add(cross(pt, f), cross(p.centroid, ffFlex)));
     }
     this.meanSeparation = sepArea > 0 ? sepSum / sepArea : 0;

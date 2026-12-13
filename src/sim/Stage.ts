@@ -79,7 +79,7 @@ export const STAGE_WINDOW: StageSpec = {
   airCenter: [160, 72, 0],
   heatScale: 1,
   launch: CLASSROOM_WINDOW,
-  wind: [0.8, 0, 0.2],
+  wind: [0.55, 0, 0.1],
   heatSources: WORLD_HEAT,
   obstacles: WORLD_OBSTACLES,
 };
@@ -105,7 +105,7 @@ export const STAGE_GYM: StageSpec = {
   airCenter: [300, 72, 0],
   heatScale: 1,
   launch: [169.4, 13.5, 0],
-  wind: [1.4, 0, 0.7],
+  wind: [0.9, 0, 1.8],
   heatSources: WORLD_HEAT,
   obstacles: WORLD_OBSTACLES,
 };
