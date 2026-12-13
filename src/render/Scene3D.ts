@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { FlightSession, FlightFrame } from '../sim/FlightSession';
-import { PRESETS, PRESET_IDS, type PresetId } from '../sim/GliderModel';
+import { buildGliderFromFold, PRESETS, PRESET_IDS, PRESET_RECIPES, type FoldRecipe, type GliderAeroModel, type PresetId } from '../sim/GliderModel';
+import { recipeKey } from '../sim/OrigamiFold';
 import { CLASSROOM_WINDOW, type StageSpec } from '../sim/Stage';
 import type { V3 } from '../sim/vec';
 import { AirViz } from './AirViz';
@@ -57,8 +58,12 @@ export class Scene3D {
   public readonly renderer: THREE.WebGLRenderer;
   public readonly scene = new THREE.Scene();
   public readonly camera = new THREE.PerspectiveCamera(62, 1, 0.05, 1500);
-  private readonly gliders: Record<PresetId, GliderMesh>;
-  private readonly ghosts: Record<PresetId, GliderMesh>;
+  private readonly gliders = new Map<string, GliderMesh>();
+  private readonly ghosts = new Map<string, GliderMesh>();
+  private readonly paperMat: THREE.MeshStandardMaterial;
+  private readonly ghostMat: THREE.MeshBasicMaterial;
+  private activeGliderKey: string | null = null;
+  private activeGhostKey: string | null = null;
   private readonly shadow: THREE.Mesh;
   private readonly dust: THREE.Points;
   private readonly dustPos: Float32Array;
@@ -78,6 +83,11 @@ export class Scene3D {
   private time = 0;
   /** 投擲前の気流ビュー（俯瞰＋ステージ全体の風の矢印） */
   public airView = false;
+  /** 折り紙フェーズのプレビュー表示（機体をクローズアップして観察） */
+  public origamiView = false;
+  /** 折り紙フェーズでの機体回転角（rad） */
+  public origamiYaw = 0.55;
+  public origamiPitch = 0.22;
   /** 気流ビューの俯瞰カメラ：回転（rad）と寄り（1 = 標準） */
   public viewYaw = 0;
   public viewZoom = 1;
@@ -123,19 +133,14 @@ export class Scene3D {
     this.buildObstacles();
     this.buildHeatSources();
 
-    // 機体（自機・ゴースト）
+    // 機体（自機・ゴースト）：代表7形状を事前生成し、カスタム折りはオンデマンド生成してキャッシュ
     const paperTex = makePaperTexture();
-    const paperMat = new THREE.MeshStandardMaterial({ map: paperTex, side: THREE.DoubleSide, roughness: 0.85, emissive: 0x222018 });
-    const ghostMat = new THREE.MeshBasicMaterial({ color: PHYSICS, side: THREE.DoubleSide, transparent: true, opacity: 0.35, depthWrite: false });
-    const meshes = (mat: THREE.Material, edge: number, op?: number): Record<PresetId, GliderMesh> =>
-      Object.fromEntries(PRESET_IDS.map((id) => [id, new GliderMesh(PRESETS[id], mat, edge, op)])) as Record<PresetId, GliderMesh>;
-    this.gliders = meshes(paperMat, 0x8a8478);
-    this.ghosts = meshes(ghostMat, PHYSICS, 0.5);
-    for (const m of [...Object.values(this.gliders), ...Object.values(this.ghosts)]) {
-      m.group.visible = false;
-      this.scene.add(m.group);
+    this.paperMat = new THREE.MeshStandardMaterial({ map: paperTex, side: THREE.DoubleSide, roughness: 0.85, emissive: 0x222018 });
+    this.ghostMat = new THREE.MeshBasicMaterial({ color: PHYSICS, side: THREE.DoubleSide, transparent: true, opacity: 0.35, depthWrite: false });
+    for (const id of PRESET_IDS) {
+      this.ensureGliderMesh(PRESETS[id], false);
+      this.ensureGliderMesh(PRESETS[id], true);
     }
-    for (const m of Object.values(this.gliders)) m.group.traverse((c) => { if ((c as THREE.Mesh).isMesh) c.castShadow = true; });
 
     // 影（地面に落ちる丸い影：高さが分かるように）
     this.shadow = new THREE.Mesh(
@@ -206,19 +211,56 @@ export class Scene3D {
     this.camera.updateProjectionMatrix();
   }
 
-  public render(session: FlightSession, dt: number, ghost: FlightFrame | null, ghostPreset: PresetId | null): void {
-    const b = session.body;
-    for (const id of Object.keys(this.gliders) as PresetId[]) {
-      this.gliders[id].group.visible = id === session.presetId;
-      this.ghosts[id].group.visible = !!ghost && id === ghostPreset && session.phase !== 'aim';
+  private ensureGliderMesh(model: GliderAeroModel, isGhost: boolean): GliderMesh {
+    const map = isGhost ? this.ghosts : this.gliders;
+    const existing = map.get(model.recipeKey);
+    if (existing) return existing;
+    const mesh = isGhost
+      ? new GliderMesh(model, this.ghostMat, PHYSICS, 0.5)
+      : new GliderMesh(model, this.paperMat, 0x8a8478);
+    mesh.group.visible = false;
+    if (!isGhost) {
+      mesh.group.traverse((c) => { if ((c as THREE.Mesh).isMesh) c.castShadow = true; });
     }
-    const gm = this.gliders[session.presetId];
+    this.scene.add(mesh.group);
+    map.set(model.recipeKey, mesh);
+    return mesh;
+  }
+
+  public render(
+    session: FlightSession,
+    dt: number,
+    ghost: FlightFrame | null,
+    ghostPreset: PresetId | null,
+    ghostRecipe?: FoldRecipe | null,
+  ): void {
+    const b = session.body;
+    const gm = this.ensureGliderMesh(b.model, false);
+    if (this.activeGliderKey !== b.model.recipeKey) {
+      if (this.activeGliderKey) {
+        const prev = this.gliders.get(this.activeGliderKey);
+        if (prev) prev.group.visible = false;
+      }
+      this.activeGliderKey = b.model.recipeKey;
+    }
+    gm.group.visible = true;
     gm.group.position.set(b.pos[0], b.pos[1], b.pos[2]);
     gm.group.quaternion.set(b.quat[1], b.quat[2], b.quat[3], b.quat[0]);
     gm.setElevator(b.elevator);
     gm.setFlex(b.wingFlex, b.wingTwist);
-    if (ghost && ghostPreset) {
-      const g = this.ghosts[ghostPreset];
+
+    const gRecipe = ghostRecipe ?? (ghostPreset ? PRESET_RECIPES[ghostPreset] : null);
+    const gKey = ghost && gRecipe && session.phase !== 'aim' ? recipeKey(gRecipe) : null;
+    if (this.activeGhostKey && this.activeGhostKey !== gKey) {
+      const prevG = this.ghosts.get(this.activeGhostKey);
+      if (prevG) prevG.group.visible = false;
+      this.activeGhostKey = null;
+    }
+    if (ghost && gRecipe && gKey) {
+      const gModel = buildGliderFromFold(gRecipe);
+      const g = this.ensureGliderMesh(gModel, true);
+      g.group.visible = true;
+      this.activeGhostKey = gKey;
       g.group.position.set(ghost.pos[0], ghost.pos[1], ghost.pos[2]);
       g.group.quaternion.set(ghost.quat[1], ghost.quat[2], ghost.quat[3], ghost.quat[0]);
       g.setElevator(ghost.elevator);
@@ -269,7 +311,23 @@ export class Scene3D {
     const k = 1 - Math.exp(-dt * (s.phase === 'flight' ? 7 : 2.5));
     const target = new THREE.Vector3();
     const look = new THREE.Vector3();
-    if (s.phase === 'aim' && this.airView) {
+    if (s.phase === 'aim' && this.origamiView) {
+      // 折り紙フェーズ：手元の機体をクローズアップし、斜め上からゆっくり周回して形状・折り重なりを見せる
+      this.origamiYaw += dt * 0.28;
+      const c = b.pos;
+      const dist = 0.56;
+      const pitch = Math.max(-0.35, Math.min(1.05, this.origamiPitch));
+      const horiz = dist * Math.cos(pitch);
+      target.set(
+        c[0] + Math.cos(this.origamiYaw) * horiz,
+        c[1] + Math.sin(pitch) * dist + 0.04,
+        c[2] + Math.sin(this.origamiYaw) * horiz,
+      );
+      look.set(c[0], c[1] - 0.03, c[2]);
+      this.camPos.lerp(target, 1 - Math.exp(-dt * 10));
+      this.camLook.lerp(look, 1 - Math.exp(-dt * 10));
+      this.chaseBlend = 0;
+    } else if (s.phase === 'aim' && this.airView) {
       // 気流ビュー：コースを斜め上から見下ろす（ドラッグで回す、ホイールで寄る）
       const l = this.stage.launch;
       const cx = l[0] + 60;

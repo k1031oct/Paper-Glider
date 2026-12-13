@@ -537,6 +537,15 @@ if (!visualData || !Array.isArray(visualData.captures) || visualData.captures.le
   const relAssets = `./assets/${recordBase}`;
   md.push(`- stage: ${visualData.meta.stage} / viewport: ${visualData.meta.viewport} / gfx: ${visualData.meta.gfx}`);
   md.push('');
+  if (Array.isArray(visualData.origami_captures) && visualData.origami_captures.length > 0) {
+    md.push('### 折り紙フェーズ');
+    md.push('| label | recipe | 画面 |');
+    md.push('| --- | --- | --- |');
+    for (const oc of visualData.origami_captures) {
+      md.push(`| ${oc.label} | ${oc.recipe} | ![${oc.label}](${relAssets}/${oc.image}) |`);
+    }
+    md.push('');
+  }
   md.push('| preset | 見た目（構え） | 飛行中（schoolyard） | 飛行スナップショット |');
   md.push('| --- | --- | --- | --- |');
   for (const c of visualData.captures) {

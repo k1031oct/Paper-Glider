@@ -108,6 +108,16 @@ try {
   const { AirField } = await vite.ssrLoadModule('/src/sim/AirField.ts');
   const { FlightSession, POWER_SPEED } = await vite.ssrLoadModule('/src/sim/FlightSession.ts');
   const { PRESET_IDS, PRESETS, staticMarginOf } = await vite.ssrLoadModule('/src/sim/GliderModel.ts');
+  const {
+    ALL_FOLD_RECIPES,
+    FOLD_COUNTS,
+    NOSE_FOLDS,
+    PRESET_RECIPES,
+    TIP_FOLDS,
+    WING_FOLDS,
+    presetIdForRecipe,
+    recipeKey,
+  } = await vite.ssrLoadModule('/src/sim/OrigamiFold.ts');
   const { STAGES } = await vite.ssrLoadModule('/src/sim/Stage.ts');
 
   const presetSpecs = [];
@@ -142,7 +152,9 @@ try {
 
   const runs = [];
   const sweepRuns = [];
+  const foldSweepRuns = [];
   const powerSweepRuns = [];
+  const nonPresetRecipes = ALL_FOLD_RECIPES.filter((r) => presetIdForRecipe(r) === null);
 
   for (const stage of STAGES) {
     const stageT0 = performance.now();
@@ -171,6 +183,7 @@ try {
             kind: 'grid',
             stage: stage.id,
             presetId,
+            recipeKey: recipeKey(PRESET_RECIPES[presetId]),
             charge,
             powerLevel,
             speedMs,
@@ -182,6 +195,41 @@ try {
             speeds: isStandard ? [] : null,
             pitches: isStandard ? [] : null,
             rolls: isStandard ? [] : null,
+            maxAbsRollDeg: 0,
+            maxLatM: 0,
+            doneAtMs: 0,
+          });
+        }
+        // 既存7プリセット以外の折り方組み合わせ（74通り）も同一 AirField 上でロックステップ実行
+        for (const recipe of nonPresetRecipes) {
+          const rKey = recipeKey(recipe);
+          const session = new FlightSession(stage, air);
+          session.selectFold(recipe);
+          session.setAim(charge, elev.rad, CONDITION.yawRad);
+          const startZ = session.body.pos[2];
+          const powerLevel = session.powerLevel;
+          const speedMs = POWER_SPEED[powerLevel];
+          const released = session.release();
+          if (!released) {
+            throw new Error(`release() returned false for stage=${stage.id}, recipe=${rKey}, charge=${charge}`);
+          }
+          items.push({
+            kind: 'fold_grid',
+            stage: stage.id,
+            presetId: null,
+            recipeKey: rKey,
+            recipe,
+            charge,
+            powerLevel,
+            speedMs,
+            elevationLabel: elev.label,
+            elevationRad: elev.rad,
+            isStandard: false,
+            session,
+            startZ,
+            speeds: null,
+            pitches: null,
+            rolls: null,
             maxAbsRollDeg: 0,
             maxLatM: 0,
             doneAtMs: 0,
@@ -298,6 +346,19 @@ try {
           peak_moment_mNm: peakMomentMNm,
         };
         sweepRuns.push(sweepEntry);
+        foldSweepRuns.push({
+          stage: it.stage,
+          charge: it.charge,
+          elevation_label: it.elevationLabel,
+          preset: it.recipeKey,
+          matched_preset: it.presetId,
+          distance_m: sweepEntry.distance_m,
+          flight_time_s: sweepEntry.flight_time_s,
+          score: sweepEntry.score,
+          max_flex_deg: maxFlexDeg,
+          plastic_flex_deg: plasticFlexDeg,
+          end_reason: sweepEntry.end_reason,
+        });
 
         if (it.elevationRad === CONDITION.elevationRad) {
           powerSweepRuns.push({
@@ -358,6 +419,20 @@ try {
             peak_moment_mNm: peakMomentMNm,
           });
         }
+      } else if (it.kind === 'fold_grid') {
+        foldSweepRuns.push({
+          stage: it.stage,
+          charge: it.charge,
+          elevation_label: it.elevationLabel,
+          preset: it.recipeKey,
+          matched_preset: null,
+          distance_m: res ? Number(res.distance.toFixed(2)) : null,
+          flight_time_s: Number(s.flightTime.toFixed(2)),
+          score: res ? res.score : null,
+          max_flex_deg: maxFlexDeg,
+          plastic_flex_deg: plasticFlexDeg,
+          end_reason: res ? res.endReason : 'no_result',
+        });
       } else {
         powerSweepRuns.push({
           stage: it.stage,
@@ -731,6 +806,98 @@ try {
     new Set([...sweepRankings, ...envRankings].map((r) => r.distance_1st_preset).filter(Boolean)),
   );
 
+  // 折り方の全組み合わせ（81通り）× 3ステージ × 25投擲条件（全75条件）の1位回数集計
+  const foldFirstCountsMap = new Map();
+  for (const r of ALL_FOLD_RECIPES) {
+    const rKey = recipeKey(r);
+    foldFirstCountsMap.set(rKey, {
+      recipe_key: rKey,
+      matched_preset: presetIdForRecipe(r),
+      nose: r.nose,
+      folds: r.folds,
+      wing: r.wing,
+      tip: r.tip,
+      distance_1st_total: 0,
+      distance_1st_by_stage: Object.fromEntries(STAGES.map((st) => [st.id, 0])),
+      score_1st_total: 0,
+      flight_time_1st_total: 0,
+    });
+  }
+  const foldRankings = [];
+  for (const stage of STAGES) {
+    for (const charge of SWEEP_CHARGES) {
+      for (const elev of SWEEP_ELEVATIONS) {
+        const subset = foldSweepRuns.filter(
+          (r) => r.stage === stage.id && r.charge === charge && r.elevation_label === elev.label,
+        );
+        const distRank = rankByMetric(subset, 'distance_m');
+        const scoreRank = rankByMetric(subset, 'score');
+        const timeRank = rankByMetric(subset, 'flight_time_s');
+        for (const k of distRank.firstPresets) {
+          const rec = foldFirstCountsMap.get(k);
+          if (rec) {
+            rec.distance_1st_total += 1;
+            rec.distance_1st_by_stage[stage.id] += 1;
+          }
+        }
+        for (const k of scoreRank.firstPresets) {
+          const rec = foldFirstCountsMap.get(k);
+          if (rec) rec.score_1st_total += 1;
+        }
+        for (const k of timeRank.firstPresets) {
+          const rec = foldFirstCountsMap.get(k);
+          if (rec) rec.flight_time_1st_total += 1;
+        }
+        foldRankings.push({
+          stage: stage.id,
+          charge,
+          elevation_label: elev.label,
+          distance_1st_recipe: distRank.firstPresets.join('/'),
+          distance_1st_m: distRank.firstVal,
+          score_1st_recipe: scoreRank.firstPresets.join('/'),
+          score_1st_val: scoreRank.firstVal,
+          flight_time_1st_recipe: timeRank.firstPresets.join('/'),
+          flight_time_1st_s: timeRank.firstVal,
+        });
+      }
+    }
+  }
+  const foldFirstCountList = Array.from(foldFirstCountsMap.values()).sort(
+    (a, b) =>
+      b.distance_1st_total - a.distance_1st_total ||
+      b.score_1st_total - a.score_1st_total ||
+      b.flight_time_1st_total - a.flight_time_1st_total ||
+      a.recipe_key.localeCompare(b.recipe_key),
+  );
+  const foldAxisCounts = {
+    nose: NOSE_FOLDS.map((v) => ({
+      value: v,
+      distance_1st: foldFirstCountList.filter((c) => c.nose === v).reduce((a, c) => a + c.distance_1st_total, 0),
+      score_1st: foldFirstCountList.filter((c) => c.nose === v).reduce((a, c) => a + c.score_1st_total, 0),
+      flight_time_1st: foldFirstCountList.filter((c) => c.nose === v).reduce((a, c) => a + c.flight_time_1st_total, 0),
+    })),
+    folds: FOLD_COUNTS.map((v) => ({
+      value: String(v),
+      distance_1st: foldFirstCountList.filter((c) => c.folds === v).reduce((a, c) => a + c.distance_1st_total, 0),
+      score_1st: foldFirstCountList.filter((c) => c.folds === v).reduce((a, c) => a + c.score_1st_total, 0),
+      flight_time_1st: foldFirstCountList.filter((c) => c.folds === v).reduce((a, c) => a + c.flight_time_1st_total, 0),
+    })),
+    wing: WING_FOLDS.map((v) => ({
+      value: v,
+      distance_1st: foldFirstCountList.filter((c) => c.wing === v).reduce((a, c) => a + c.distance_1st_total, 0),
+      score_1st: foldFirstCountList.filter((c) => c.wing === v).reduce((a, c) => a + c.score_1st_total, 0),
+      flight_time_1st: foldFirstCountList.filter((c) => c.wing === v).reduce((a, c) => a + c.flight_time_1st_total, 0),
+    })),
+    tip: TIP_FOLDS.map((v) => ({
+      value: v,
+      distance_1st: foldFirstCountList.filter((c) => c.tip === v).reduce((a, c) => a + c.distance_1st_total, 0),
+      score_1st: foldFirstCountList.filter((c) => c.tip === v).reduce((a, c) => a + c.score_1st_total, 0),
+      flight_time_1st: foldFirstCountList.filter((c) => c.tip === v).reduce((a, c) => a + c.flight_time_1st_total, 0),
+    })),
+  };
+  const uniqueFoldDist1st = Array.from(new Set(foldRankings.map((r) => r.distance_1st_recipe).filter(Boolean)));
+  const uniqueFoldTime1st = Array.from(new Set(foldRankings.map((r) => r.flight_time_1st_recipe).filter(Boolean)));
+
   if (jsonOutPath) {
     fs.mkdirSync(path.dirname(jsonOutPath), { recursive: true });
     fs.writeFileSync(
@@ -768,6 +935,16 @@ try {
             rankings: powerSweepRankings,
             curve_summary: powerCurveSummary,
             runs: powerSweepRuns,
+          },
+          fold_sweep: {
+            total_recipes: ALL_FOLD_RECIPES.length,
+            total_conditions: foldRankings.length,
+            total_flights: foldSweepRuns.length,
+            unique_distance_1st_recipes: uniqueFoldDist1st,
+            unique_flight_time_1st_recipes: uniqueFoldTime1st,
+            first_counts: foldFirstCountList,
+            axis_counts: foldAxisCounts,
+            rankings: foldRankings,
           },
         },
         null,
@@ -913,6 +1090,33 @@ try {
   lines.push('| --- | ---: | ---: | ---: |');
   for (const c of combinedFirstCountList) {
     lines.push(`| ${c.preset} | ${c.distance_1st_total} | ${c.score_1st_total} | ${c.flight_time_1st_total} |`);
+  }
+  lines.push('');
+
+  lines.push(`### 折り方の組み合わせ別 投擲条件スイープ 1位回数（全${ALL_FOLD_RECIPES.length}組合せ × 全${foldRankings.length}条件）`);
+  lines.push(`- total_recipes: ${ALL_FOLD_RECIPES.length} (nose 3 × folds 3 × wing 3 × tip 3)`);
+  lines.push(`- total_conditions: ${foldRankings.length} (${STAGES.length} stages × ${sweepConfig.total_conditions} conditions)`);
+  lines.push(`- total_flights: ${foldSweepRuns.length}`);
+  lines.push(`- unique_distance_1st_recipes: ${uniqueFoldDist1st.length}`);
+  lines.push(`- unique_flight_time_1st_recipes: ${uniqueFoldTime1st.length}`);
+  lines.push('');
+  lines.push('#### 1位獲得 折り方組み合わせ一覧（距離・スコア・滞空時間のいずれかで1位を1回以上獲得＋代表7レシピ）');
+  lines.push('| recipe_key | preset | nose | folds | wing | tip | dist_1st | schoolyard | yard | gym | score_1st | time_1st |');
+  lines.push('| --- | --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for (const c of foldFirstCountList) {
+    if (c.distance_1st_total === 0 && c.score_1st_total === 0 && c.flight_time_1st_total === 0 && !c.matched_preset) continue;
+    lines.push(
+      `| ${c.recipe_key} | ${c.matched_preset ?? '-'} | ${c.nose} | ${c.folds} | ${c.wing} | ${c.tip} | ${c.distance_1st_total} | ${c.distance_1st_by_stage.schoolyard} | ${c.distance_1st_by_stage.yard} | ${c.distance_1st_by_stage.gym} | ${c.score_1st_total} | ${c.flight_time_1st_total} |`,
+    );
+  }
+  lines.push('');
+  lines.push('#### 折り方の軸別 1位回数集計（全75条件）');
+  lines.push('| axis | option | dist_1st | score_1st | time_1st |');
+  lines.push('| --- | --- | ---: | ---: | ---: |');
+  for (const [axis, rows] of Object.entries(foldAxisCounts)) {
+    for (const r of rows) {
+      lines.push(`| ${axis} | ${r.value} | ${r.distance_1st} | ${r.score_1st} | ${r.flight_time_1st} |`);
+    }
   }
   lines.push('');
 

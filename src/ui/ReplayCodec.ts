@@ -1,14 +1,17 @@
 import type { FlightFrame } from '../sim/FlightSession';
-import { PRESET_IDS, type PresetId } from '../sim/GliderModel';
+import { PRESET_IDS, PRESET_RECIPES, type FoldRecipe, type PresetId } from '../sim/GliderModel';
+import { presetIdForRecipe, recipeFromIndex, recipeToIndex } from '../sim/OrigamiFold';
 
 /**
  * リプレイURL：サーバーなしで記録を共有する（2026-12-05 決定：自分の記録＋ゴースト＋リプレイURL）。
  * 軌跡を 10Hz に間引き、位置は cm 単位の差分（Int16）、姿勢は 4 成分を Int8、エレベーターを Int8 にして
  * deflate-raw で縮め、base64url で URL の # に載せる。
+ * VERSION 2 ではバイト2に折り方レシピ番号（0〜80）を格納し、VERSION 1（プリセット番号）も後方互換で読み込む。
  */
 export interface ReplayData {
   readonly stageIndex: number;
   readonly presetId: PresetId;
+  readonly recipe?: FoldRecipe;
   readonly score: number;
   readonly distance: number;
   readonly maxAltitude: number;
@@ -16,7 +19,7 @@ export interface ReplayData {
   readonly frames: FlightFrame[];
 }
 
-const VERSION = 1;
+const VERSION = 2;
 const RATE = 10;
 const HEADER = 16;
 const PER_FRAME = 6 + 4 + 1;
@@ -55,9 +58,10 @@ export function packReplay(r: ReplayData): Uint8Array {
   if (src.length && picked[picked.length - 1] !== src[src.length - 1]) picked.push(src[src.length - 1]);
   const buf = new ArrayBuffer(HEADER + picked.length * PER_FRAME);
   const dv = new DataView(buf);
+  const recipe = r.recipe ?? PRESET_RECIPES[r.presetId];
   dv.setUint8(0, VERSION);
   dv.setUint8(1, r.stageIndex);
-  dv.setUint8(2, Math.max(0, PRESET_IDS.indexOf(r.presetId)));
+  dv.setUint8(2, recipeToIndex(recipe));
   dv.setUint8(3, r.thermalCombo);
   dv.setUint32(4, r.score);
   dv.setUint32(8, Math.round(r.distance * 100));
@@ -89,7 +93,8 @@ export function packReplay(r: ReplayData): Uint8Array {
 export function unpackReplay(bytes: Uint8Array): ReplayData | null {
   if (bytes.length < HEADER) return null;
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (dv.getUint8(0) !== VERSION) return null;
+  const ver = dv.getUint8(0);
+  if (ver !== 1 && ver !== VERSION) return null;
   const n = dv.getUint16(14);
   if (bytes.length < HEADER + n * PER_FRAME) return null;
   const frames: FlightFrame[] = [];
@@ -112,9 +117,20 @@ export function unpackReplay(bytes: Uint8Array): ReplayData | null {
     o += PER_FRAME;
   }
   // 最後の 1 枚は着地の瞬間（間引きの端数）なので時刻を詰めすぎない
+  const codeByte = dv.getUint8(2);
+  let presetId: PresetId;
+  let recipe: FoldRecipe;
+  if (ver === 1) {
+    presetId = PRESET_IDS[codeByte] ?? 'dart';
+    recipe = PRESET_RECIPES[presetId];
+  } else {
+    recipe = recipeFromIndex(codeByte);
+    presetId = presetIdForRecipe(recipe) ?? 'dart';
+  }
   return {
     stageIndex: dv.getUint8(1),
-    presetId: PRESET_IDS[dv.getUint8(2)] ?? 'dart',
+    presetId,
+    recipe,
     thermalCombo: dv.getUint8(3),
     score: dv.getUint32(4),
     distance: dv.getUint32(8) / 100,

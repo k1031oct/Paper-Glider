@@ -99,6 +99,29 @@ const throwByDrag = async () => {
   await page.mouse.up();
 };
 
+// origami phase: opens in origami mode, lets user pick folds, then launches into throw view
+await measurePhase('origami_phase_ms', async () => {
+  const panelShown = await page
+    .waitForFunction(() => !document.getElementById('origamiPanel').classList.contains('hidden'), null, { timeout: 5000 })
+    .then(() => true, () => false);
+  if (!panelShown) fail('origami phase: panel not shown on launch');
+  await page.click('#fold-nose-lock');
+  await page.click('#fold-wing-wide');
+  await page.click('#fold-tip-winglet');
+  const customName = (await page.textContent('#origamiName')) ?? '';
+  if (customName.trim() !== 'CUSTOM') fail(`origami phase: expected CUSTOM, got ${customName}`);
+  await page.click('#origami-preset-dart');
+  await page.click('#origamiLaunch');
+  const toThrow = await page
+    .waitForFunction(
+      () => document.getElementById('origamiPanel').classList.contains('hidden') && !document.getElementById('dock').classList.contains('hidden'),
+      null,
+      { timeout: 5000 },
+    )
+    .then(() => true, () => false);
+  if (!toThrow) fail('origami phase: did not transition to throw view');
+});
+
 // air view: V toggles the overview; dragging orbits and must not throw
 await measurePhase('air_view_ms', async () => {
   await page.keyboard.press('v');

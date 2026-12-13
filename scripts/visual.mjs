@@ -100,8 +100,37 @@ try {
   page.on('pageerror', (e) => pageErrors.push(String(e)));
 
   await page.goto(`${pathToFileURL(target).href}?debug&gfx=${encodeURIComponent(gfx)}&stage=1`);
-  await page.waitForFunction(() => Boolean(window.__pg && document.getElementById('pick-dart')), null, {
+  await page.waitForFunction(() => Boolean(window.__pg && document.getElementById('origamiPanel') && document.getElementById('pick-dart')), null, {
     timeout: 30000,
+  });
+  await waitRaf(page, 6);
+
+  // 折り紙フェーズのスクリーンショット撮影（初期状態＋カスタム折り状態）
+  const origamiCaptures = [];
+  const origamiDartFile = 'origami-dart.jpg';
+  await page.screenshot({
+    path: path.join(outDir, origamiDartFile),
+    type: 'jpeg',
+    quality: 82,
+  });
+  origamiCaptures.push({ label: 'origami-dart', recipe: 'point-2-narrow-dihedral', image: origamiDartFile });
+
+  await page.evaluate(() => {
+    window.__pg.selectFold({ nose: 'flat', folds: 3, wing: 'medium', tip: 'winglet' });
+  });
+  await waitRaf(page, 5);
+  const origamiCustomFile = 'origami-custom.jpg';
+  await page.screenshot({
+    path: path.join(outDir, origamiCustomFile),
+    type: 'jpeg',
+    quality: 82,
+  });
+  origamiCaptures.push({ label: 'origami-custom', recipe: 'flat-3-medium-winglet', image: origamiCustomFile });
+
+  // 飛ばす画面へ遷移して従来の構え・飛行撮影と描画速度計測を行う
+  await page.evaluate(() => {
+    window.__pg.setOrigamiMode(false);
+    window.__pg.session.selectPreset('dart');
   });
   await waitRaf(page, 6);
 
@@ -199,6 +228,7 @@ try {
       aim: aimPerf,
       flight: flightPerf ?? { samples: 0, avg_ms: 0, p50_ms: 0, p95_ms: 0, max_ms: 0, avg_fps: 0 },
     },
+    origami_captures: origamiCaptures,
     captures,
   };
 

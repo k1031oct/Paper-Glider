@@ -1,6 +1,29 @@
 import { Scene3D, type GfxQuality } from './render/Scene3D';
 import { FlightSession } from './sim/FlightSession';
-import { PRESETS, PRESET_IDS, type GliderAeroModel, type PresetId } from './sim/GliderModel';
+import {
+  buildGliderFromFold,
+  PRESETS,
+  PRESET_IDS,
+  PRESET_RECIPES,
+  staticMarginOf,
+  type FoldRecipe,
+  type GliderAeroModel,
+  type PresetId,
+} from './sim/GliderModel';
+import {
+  FOLD_COUNTS,
+  FOLD_LABELS,
+  NOSE_FOLDS,
+  TIP_FOLDS,
+  WING_FOLDS,
+  presetIdForRecipe,
+  recipeKey,
+  sameRecipe,
+  type FoldCount,
+  type NoseFold,
+  type TipFold,
+  type WingFold,
+} from './sim/OrigamiFold';
 import { STAGES, type StageSpec } from './sim/Stage';
 import { ghostFrameAt, loadGhost, saveIfBest, type GhostRecord } from './ui/GhostStore';
 import { WindAudio } from './ui/WindAudio';
@@ -54,7 +77,7 @@ function switchStage(st: StageSpec): void {
   stage = st;
   session = sessionFor(st);
   session.setAim(0, prev.elevation, prev.yaw);
-  if (session.presetId !== prev.presetId) session.selectPreset(prev.presetId);
+  if (!sameRecipe(session.foldRecipe, prev.foldRecipe)) session.selectFold(prev.foldRecipe);
   session.resetAim();
   scene.setStage(st);
   ghost = loadGhost(st.id);
@@ -88,6 +111,7 @@ $('airView').addEventListener('pointerdown', (e) => {
   setAirView(!scene.airView);
 });
 let viewDrag: { x: number; y: number; id: number } | null = null;
+let origamiDrag: { x: number; y: number; id: number } | null = null;
 window.addEventListener('wheel', (e) => {
   if (!scene.airView) return;
   scene.viewZoom = Math.max(0.35, Math.min(1.8, scene.viewZoom * Math.exp(e.deltaY * 0.001)));
@@ -119,6 +143,7 @@ function planeIcon(m: GliderAeroModel): string {
 }
 
 const planeBtns = new Map<PresetId, HTMLButtonElement>();
+const origamiPresetBtns = new Map<PresetId, HTMLButtonElement>();
 for (const id of PRESET_IDS) {
   const b = document.createElement('button');
   b.className = 'btn';
@@ -128,22 +153,173 @@ for (const id of PRESET_IDS) {
   b.addEventListener('pointerdown', (e) => { e.stopPropagation(); pick(id); });
   $('planes').appendChild(b);
   planeBtns.set(id, b);
+
+  const ob = document.createElement('button');
+  ob.className = 'btn';
+  ob.id = `origami-preset-${id}`;
+  ob.setAttribute('aria-label', `preset ${id}`);
+  ob.title = PLANE_INFO[id].name;
+  ob.innerHTML = planeIcon(PRESETS[id]);
+  ob.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    pick(id);
+  });
+  $('origamiPresets').appendChild(ob);
+  origamiPresetBtns.set(id, ob);
 }
-let shownPreset: PresetId | null = null;
+
+// ---- 折り紙フェーズ（折り方の選択肢から形状と物理を導く） ----
+const FOLD_ICONS: Record<string, string> = {
+  'nose:point': '<svg viewBox="0 0 24 24"><path d="M12 2 L19 21 L12 17 L5 21 Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  'nose:lock': '<svg viewBox="0 0 24 24"><path d="M12 4 L19 19 L12 16 L5 19 Z M9 9 L15 9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  'nose:flat': '<svg viewBox="0 0 24 24"><path d="M7 5 H17 L20 19 H4 Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  'folds:1': '<svg viewBox="0 0 24 24"><path d="M4 13 H20" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  'folds:2': '<svg viewBox="0 0 24 24"><path d="M4 10 H20 M4 15 H20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  'folds:3': '<svg viewBox="0 0 24 24"><path d="M4 7 H20 M4 12 H20 M4 17 H20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  'wing:narrow': '<svg viewBox="0 0 24 24"><path d="M12 3 L16 20 L12 17 L8 20 Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  'wing:medium': '<svg viewBox="0 0 24 24"><path d="M12 4 L19 19 L12 16 L5 19 Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  'wing:wide': '<svg viewBox="0 0 24 24"><path d="M12 5 L22 18 L12 15 L2 18 Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  'tip:dihedral': '<svg viewBox="0 0 24 24"><path d="M3 11 L12 16 L21 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  'tip:winglet': '<svg viewBox="0 0 24 24"><path d="M4 9 V15 L12 16 L20 15 V9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  'tip:anhedral': '<svg viewBox="0 0 24 24"><path d="M3 16 L12 11 L21 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+const foldOptBtns = new Map<string, HTMLButtonElement>();
+function buildOrigamiAxis<T extends string | number>(
+  axisKey: keyof FoldRecipe,
+  title: string,
+  values: readonly T[],
+  labels: Record<T, string>,
+  onPick: (v: T) => void,
+): void {
+  const wrap = document.createElement('div');
+  wrap.className = 'origami-axis';
+  const lbl = document.createElement('div');
+  lbl.className = 'origami-axis-label';
+  lbl.textContent = title;
+  const row = document.createElement('div');
+  row.className = 'origami-opts';
+  for (const v of values) {
+    const btn = document.createElement('button');
+    btn.className = 'fold-opt';
+    const key = `${axisKey}:${v}`;
+    btn.id = `fold-${axisKey}-${v}`;
+    btn.setAttribute('aria-label', `${title} ${labels[v]}`);
+    btn.innerHTML = `${FOLD_ICONS[key] ?? ''}<span>${labels[v]}</span>`;
+    btn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      audio.unlock();
+      onPick(v);
+    });
+    row.appendChild(btn);
+    foldOptBtns.set(key, btn);
+  }
+  wrap.append(lbl, row);
+  $('origamiGrid').appendChild(wrap);
+}
+
+buildOrigamiAxis<NoseFold>('nose', '先端の形', NOSE_FOLDS, FOLD_LABELS.nose, (nose) => {
+  applyFoldRecipe({ ...session.foldRecipe, nose });
+});
+buildOrigamiAxis<FoldCount>('folds', '折り返し回数', FOLD_COUNTS, FOLD_LABELS.folds, (folds) => {
+  applyFoldRecipe({ ...session.foldRecipe, folds });
+});
+buildOrigamiAxis<WingFold>('wing', '翼の大きさ', WING_FOLDS, FOLD_LABELS.wing, (wing) => {
+  applyFoldRecipe({ ...session.foldRecipe, wing });
+});
+buildOrigamiAxis<TipFold>('tip', '翼端・角度', TIP_FOLDS, FOLD_LABELS.tip, (tip) => {
+  applyFoldRecipe({ ...session.foldRecipe, tip });
+});
+
+let origamiMode = params.get('phase') !== 'throw' && !/(?:#|[?&])r=[A-Za-z0-9_-]+/.test(location.hash);
+scene.origamiView = origamiMode;
+
+function setOrigamiMode(on: boolean): void {
+  origamiMode = on;
+  scene.origamiView = on;
+  if (on) {
+    setAirView(false);
+    retry();
+  }
+  updateOrigamiUi();
+  updateHud();
+}
+
+$('openOrigami').addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  audio.unlock();
+  setOrigamiMode(true);
+});
+$('origamiLaunch').addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  audio.unlock();
+  setOrigamiMode(false);
+});
+$('origamiPanel').addEventListener('pointerdown', (e) => e.stopPropagation());
+$('resultOrigami').addEventListener('pointerdown', (e) => e.stopPropagation());
+$('resultOrigami').addEventListener('click', (e) => {
+  e.stopPropagation();
+  setOrigamiMode(true);
+});
+
+let shownRecipeKey = '';
+function applyFoldRecipe(recipe: FoldRecipe): void {
+  session.selectFold(recipe);
+  showFold(recipe);
+}
 function pick(id: PresetId): void {
-  session.selectPreset(id);
-  showPick(id);
+  applyFoldRecipe(PRESET_RECIPES[id]);
 }
-/** リプレイ読み込みやステージ切り替えで機体が変わったときにも表示を合わせる */
-function showPick(id: PresetId): void {
-  shownPreset = id;
-  for (const [k, b] of planeBtns) b.classList.toggle('sel', k === id);
-  const m = PRESETS[id];
+function foldSummaryText(r: FoldRecipe): string {
+  return `${FOLD_LABELS.nose[r.nose]}・${FOLD_LABELS.folds[r.folds]}・${FOLD_LABELS.wing[r.wing]}・${FOLD_LABELS.tip[r.tip]}`;
+}
+function updateOrigamiUi(): void {
+  const r = session.foldRecipe;
+  const m = buildGliderFromFold(r);
+  const matched = presetIdForRecipe(r);
   const wingArea = (m.span * m.span) / m.aspectRatio;
-  const info = PLANE_INFO[id];
-  $('planeInfo').innerHTML = `<b>${info.name}</b>${info.note}<small>幅${(m.span * 100).toFixed(0)}cm 翼面積${(wingArea * 1e4).toFixed(0)}cm²</small>`;
+  const sm = staticMarginOf(m);
+  $('origamiName').textContent = matched ? PLANE_INFO[matched].name : 'CUSTOM';
+  $('origamiSpec').textContent = `${foldSummaryText(r)} / 幅${(m.span * 100).toFixed(0)}cm 翼面積${(wingArea * 1e4).toFixed(0)}cm²`;
+
+  const clampPct = (v: number): number => Math.round(Math.max(8, Math.min(100, v * 100)));
+  const areaPct = clampPct((wingArea * 1e4 - 110) / 310);
+  const rigPct = clampPct((Math.log10(Math.max(0.05, m.rigidity.bendingStiffness)) + 0.4) / 2.2);
+  const cgPct = clampPct((sm - 0.05) / 0.03);
+  const spanPct = clampPct((m.span - 0.13) / 0.14);
+  $('origamiStats').innerHTML = [
+    ['翼幅', spanPct],
+    ['翼面積', areaPct],
+    ['剛性', rigPct],
+    ['前重心', cgPct],
+  ].map(([label, pct]) => `<span class="origami-stat">${label}<span class="origami-bar"><i style="width:${pct}%"></i></span></span>`).join('');
+
+  for (const [k, btn] of foldOptBtns) {
+    const [axis, val] = k.split(':');
+    const cur = String(r[axis as keyof FoldRecipe]);
+    btn.classList.toggle('sel', cur === val);
+  }
+  for (const [id, btn] of origamiPresetBtns) {
+    btn.classList.toggle('sel', matched === id);
+  }
 }
-pick(session.presetId);
+
+/** リプレイ読み込みやステージ切り替えで機体が変わったときにも表示を合わせる */
+function showFold(r: FoldRecipe): void {
+  shownRecipeKey = recipeKey(r);
+  const matched = presetIdForRecipe(r);
+  for (const [k, b] of planeBtns) b.classList.toggle('sel', k === matched);
+  const m = buildGliderFromFold(r);
+  const wingArea = (m.span * m.span) / m.aspectRatio;
+  if (matched) {
+    const info = PLANE_INFO[matched];
+    $('planeInfo').innerHTML = `<b>${info.name}</b>${info.note}<small>幅${(m.span * 100).toFixed(0)}cm 翼面積${(wingArea * 1e4).toFixed(0)}cm²</small>`;
+  } else {
+    $('planeInfo').innerHTML = `<b>CUSTOM</b>${foldSummaryText(r)}<small>幅${(m.span * 100).toFixed(0)}cm 翼面積${(wingArea * 1e4).toFixed(0)}cm²</small>`;
+  }
+  updateOrigamiUi();
+}
+showFold(session.foldRecipe);
 
 // ---- 仰角ゲージ（右下の 1/4 円、0〜90°） ----
 const elev = $<HTMLCanvasElement>('elev');
@@ -207,6 +383,11 @@ const pullRadius = (): number => Math.min(window.innerWidth, window.innerHeight)
 
 world.addEventListener('pointerdown', (e) => {
   audio.unlock();
+  if (origamiMode && session.phase === 'aim') {
+    origamiDrag = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    world.setPointerCapture(e.pointerId);
+    return;
+  }
   if (scene.airView && session.phase === 'aim') {
     viewDrag = { x: e.clientX, y: e.clientY, id: e.pointerId };
     world.setPointerCapture(e.pointerId);
@@ -222,6 +403,13 @@ world.addEventListener('pointerdown', (e) => {
   }
 });
 world.addEventListener('pointermove', (e) => {
+  if (origamiDrag && e.pointerId === origamiDrag.id) {
+    scene.origamiYaw += ((e.clientX - origamiDrag.x) / window.innerWidth) * Math.PI * 2;
+    scene.origamiPitch = Math.max(-0.35, Math.min(1.05, scene.origamiPitch + ((e.clientY - origamiDrag.y) / window.innerHeight) * Math.PI));
+    origamiDrag.x = e.clientX;
+    origamiDrag.y = e.clientY;
+    return;
+  }
   if (viewDrag && e.pointerId === viewDrag.id) {
     scene.viewYaw += ((e.clientX - viewDrag.x) / window.innerWidth) * Math.PI;
     scene.viewZoom = Math.max(0.35, Math.min(1.8, scene.viewZoom * Math.exp(((e.clientY - viewDrag.y) / window.innerHeight) * 1.5)));
@@ -243,6 +431,7 @@ world.addEventListener('pointermove', (e) => {
   }
 });
 const endPointer = (e: PointerEvent): void => {
+  if (origamiDrag && e.pointerId === origamiDrag.id) origamiDrag = null;
   if (viewDrag && e.pointerId === viewDrag.id) viewDrag = null;
   if (drag && e.pointerId === drag.id) {
     drag = null;
@@ -257,6 +446,16 @@ const keys = new Set<string>();
 window.addEventListener('keydown', (e) => {
   keys.add(e.key);
   audio.unlock();
+  if (origamiMode && session.phase === 'aim') {
+    if (e.key === 'Enter' && !e.repeat) setOrigamiMode(false);
+    const byKey = PRESET_IDS.find((id) => PLANE_INFO[id].key === e.key);
+    if (byKey) pick(byKey);
+    return;
+  }
+  if ((e.key === 'f' || e.key === 'F') && !e.repeat && session.phase === 'aim') {
+    setOrigamiMode(true);
+    return;
+  }
   if ((e.key === 'v' || e.key === 'V') && !e.repeat && session.phase === 'aim') setAirView(!scene.airView);
   if (session.phase === 'aim' && (e.key === '1' || e.key === '2' || e.key === '3')) switchStage(STAGES[Number(e.key) - 1]);
   if (session.phase === 'aim' && scene.airView) {
@@ -283,7 +482,7 @@ window.addEventListener('keyup', (e) => {
   keys.delete(e.key);
   if (e.key === ' ') {
     if (spaceLocked) spaceLocked = false;
-    else if (session.phase === 'aim' && session.release()) audio.paperFlick();
+    else if (!origamiMode && session.phase === 'aim' && session.release()) audio.paperFlick();
   }
 });
 
@@ -313,7 +512,7 @@ $('share').addEventListener('click', async (e) => {
   const r = lastResult;
   if (!r) return;
   const code = await encodeReplay({
-    stageIndex: stage.index, presetId: r.presetId, score: r.score, distance: r.distance,
+    stageIndex: stage.index, presetId: r.presetId, recipe: r.recipe, score: r.score, distance: r.distance,
     maxAltitude: r.maxAltitude, thermalCombo: r.thermalCombo, frames: [...r.frames],
   });
   const url = replayUrl(code);
@@ -333,13 +532,21 @@ async function loadReplay(code: string): Promise<void> {
   const st = STAGES.find((x) => x.index === rep.stageIndex);
   if (!st) return;
   if (session.phase === 'flight' && !session.replayFrames) return;
+  setOrigamiMode(false);
   switchStage(st);
   retry();
   playReplay(rep);
 }
 function playReplay(rep: ReplayData, speed = 1): void {
-  ghost = { score: rep.score, presetId: rep.presetId, frames: rep.frames };
-  session.startReplay(rep.presetId, rep.frames, { distance: rep.distance, maxAltitude: rep.maxAltitude, thermalCombo: rep.thermalCombo, score: rep.score }, speed);
+  const recipe = rep.recipe ?? PRESET_RECIPES[rep.presetId];
+  ghost = { score: rep.score, presetId: rep.presetId, recipe, frames: rep.frames };
+  session.startReplay(
+    rep.presetId,
+    rep.frames,
+    { distance: rep.distance, maxAltitude: rep.maxAltitude, thermalCombo: rep.thermalCombo, score: rep.score },
+    speed,
+    recipe,
+  );
 }
 const codeFrom = (text: string): string | null => {
   const m = /(?:#|[?&])r=([A-Za-z0-9_-]+)/.exec(text);
@@ -372,7 +579,7 @@ $('gif').addEventListener('click', (e) => {
   $('gif').classList.add('busy');
   $('rec').classList.add('show');
   retry();
-  session.startReplay(r.presetId, r.frames, { distance: r.distance, maxAltitude: r.maxAltitude, thermalCombo: r.thermalCombo, score: r.score }, 1.5);
+  session.startReplay(r.presetId, r.frames, { distance: r.distance, maxAltitude: r.maxAltitude, thermalCombo: r.thermalCombo, score: r.score }, 1.5, r.recipe);
 });
 function captureGif(dt: number): void {
   const g = gifRec;
@@ -424,7 +631,7 @@ function frame(now: number): void {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
 
-  if (session.phase === 'aim' && keys.has(' ') && !spaceLocked) session.setAim(Math.min(1, session.charge + dt * 0.8), session.elevation, session.yaw);
+  if (!origamiMode && session.phase === 'aim' && keys.has(' ') && !spaceLocked) session.setAim(Math.min(1, session.charge + dt * 0.8), session.elevation, session.yaw);
   let pitch = 0;
   if (pitchPointer) pitch = pitchPointer.up ? 1 : -1;
   if (keys.has('ArrowUp') || keys.has('w')) pitch = 1;
@@ -435,7 +642,7 @@ function frame(now: number): void {
   session.ghostFrames = replaying ? null : ghost?.frames ?? null;
   session.update(dt);
   const gFrame = ghost && !replaying && session.phase !== 'aim' ? ghostFrameAt(ghost, session.flightTime) : null;
-  scene.render(session, dt, gFrame, ghost?.presetId ?? null);
+  scene.render(session, dt, gFrame, ghost?.presetId ?? null, ghost?.recipe ?? null);
   captureGif(dt * session.replaySpeed);
   audio.update(session.body.airspeed, session.phase === 'flight');
   updateHud();
@@ -445,7 +652,7 @@ function frame(now: number): void {
 
 function updateHud(): void {
   const b = session.body;
-  if (shownPreset !== session.presetId) showPick(session.presetId);
+  if (shownRecipeKey !== b.model.recipeKey) showFold(session.foldRecipe);
   $('dist').innerHTML = `${session.distance.toFixed(1)}<small>m</small>`;
   $('alt').textContent = `↑${b.pos[1].toFixed(1)}`;
   const vz = session.phase === 'flight' ? b.vel[1] : 0;
@@ -460,13 +667,16 @@ function updateHud(): void {
   Array.from(combo.children).forEach((c, i) => c.classList.toggle('on', i < session.thermalCombo));
 
   const aiming = session.phase === 'aim';
-  const viewing = aiming && scene.airView;
-  $('dock').classList.toggle('hidden', !aiming || viewing);
-  $('airView').classList.toggle('hidden', !aiming);
+  const folding = aiming && origamiMode;
+  const viewing = aiming && !folding && scene.airView;
+  $('origamiPanel').classList.toggle('hidden', !folding);
+  $('dock').classList.toggle('hidden', !aiming || folding || viewing);
+  $('airView').classList.toggle('hidden', !aiming || folding);
   $('airLegend').classList.toggle('show', viewing || (!!session.replayFrames && !aiming));
-  $('stages').classList.toggle('hidden', !aiming);
-  $('elev').classList.toggle('hidden', !aiming || viewing);
-  if (aiming && !viewing) drawElev();
+  $('stages').classList.toggle('hidden', !aiming || folding);
+  $('elev').classList.toggle('hidden', !aiming || folding || viewing);
+  $('vario').classList.toggle('hidden', folding);
+  if (aiming && !folding && !viewing) drawElev();
   const flying = session.phase === 'flight';
   $('hintUp').classList.toggle('show', flying);
   $('hintDown').classList.toggle('show', flying);
@@ -504,7 +714,7 @@ function drawOverlay(now: number): void {
   const w = window.innerWidth;
   const h = window.innerHeight;
   octx.clearRect(0, 0, w, h);
-  if (session.phase !== 'aim' || scene.airView) return;
+  if (session.phase !== 'aim' || origamiMode || scene.airView) return;
   const R = pullRadius();
   const cx = drag ? drag.x0 : w / 2;
   const cy = drag ? drag.y0 : h * 0.62;
@@ -563,7 +773,7 @@ if (params.has('debug')) {
     if (session.result) {
       const replaying = !!session.replayFrames;
       const gFrame = ghost && !replaying && session.phase !== 'aim' ? ghostFrameAt(ghost, session.flightTime) : null;
-      scene.render(session, dt, gFrame, ghost?.presetId ?? null);
+      scene.render(session, dt, gFrame, ghost?.presetId ?? null, ghost?.recipe ?? null);
       updateHud();
     }
     return { steps, done: !!session.result };
@@ -595,6 +805,9 @@ if (params.has('debug')) {
 
   (window as unknown as { __pg: unknown }).__pg = {
     get session() { return session; },
+    get origamiMode() { return origamiMode; },
+    setOrigamiMode,
+    selectFold: applyFoldRecipe,
     scene,
     fastForwardFlight,
     fastForwardGif,

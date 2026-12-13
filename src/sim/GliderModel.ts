@@ -1,4 +1,14 @@
 import { cross, dot, norm, sub, type M3, type V3 } from './vec';
+import {
+  PRESET_IDS,
+  PRESET_RECIPES,
+  presetIdForRecipe,
+  recipeKey,
+  type FoldRecipe,
+  type PresetId,
+} from './OrigamiFold';
+
+export { PRESET_IDS, PRESET_RECIPES, type FoldRecipe, type PresetId };
 
 /**
  * 空力パネル（折った紙の面）。座標は機体座標（x 前、y 上、z 右、原点は重心）。
@@ -41,7 +51,11 @@ export interface WingRigidity {
 }
 
 export interface GliderAeroModel {
-  readonly id: PresetId;
+  readonly id: PresetId | 'custom';
+  /** この形状を生んだ折り方の組み合わせ */
+  readonly recipe: FoldRecipe;
+  /** 折り方の組み合わせを一意に識別するキー */
+  readonly recipeKey: string;
   readonly panels: readonly AeroPanel[];
   readonly mass: number;
   readonly inertia: M3;
@@ -100,7 +114,8 @@ interface WingSpec {
 }
 
 interface PresetSpec {
-  readonly id: PresetId;
+  readonly id: PresetId | 'custom';
+  readonly recipe: FoldRecipe;
   readonly wing: WingSpec;
   /** キール（胴体の縦板）：前端 x、後端 x、深さ。tri = 機首が浅い三角、rect = 同じ深さの板 */
   readonly keel: { readonly fromX: number; readonly toX: number; readonly depth: number; readonly strips: number; readonly shape?: 'tri' | 'rect' };
@@ -343,6 +358,8 @@ function buildPreset(spec: PresetSpec, paper: PaperSpec, noseScale = 1): GliderA
 
   return {
     id: spec.id,
+    recipe: spec.recipe,
+    recipeKey: recipeKey(spec.recipe),
     panels,
     mass,
     inertia: I,
@@ -378,102 +395,134 @@ function noseLayers(len: number, keelK: number, wingK: number, pow: number, zSca
   };
 }
 
-/** やり型：細長い三角翼、機首に層が集まる（速くまっすぐ） */
-const DART: PresetSpec = {
-  id: 'dart',
-  wing: {
-    rootLE: 0, rootTE: -0.28, tipLE: -0.2, tipTE: -0.28,
-    halfSpan: 0.085, dihedralDeg: 7, strips: 4,
-    elevatorChordFrac: 0.22, elevatorSpanFrac: 0.5,
-  },
-  keel: { fromX: -0.03, toX: -0.28, depth: 0.03, strips: 3 },
-  plyAt: noseLayers(0.28, 30, 22, 3),
-  elevatorTrimDeg: 3,
-};
+/**
+ * 折り方の組み合わせ（FoldRecipe）から、A4用紙1枚を折ったときの幾何形状・PLY分布・キール・ウイングレットを導出する。
+ * パラメータの直接調整ではなく、先端折り・折り返し回数・翼幅の折り分け・翼端仕上げの4工程から決定論的に導く。
+ */
+function specFromFold(recipe: FoldRecipe): PresetSpec {
+  const { nose, folds, wing, tip } = recipe;
+  const matchedPreset = presetIdForRecipe(recipe);
 
-/** グライダー型：幅広でまっすぐな翼（ゆっくり長く浮く） */
-const GLIDE: PresetSpec = {
-  id: 'glide',
-  wing: {
-    rootLE: -0.08, rootTE: -0.23, tipLE: -0.13, tipTE: -0.22,
-    halfSpan: 0.125, dihedralDeg: 9, strips: 5,
-    elevatorChordFrac: 0.2, elevatorSpanFrac: 0.4,
-  },
-  keel: { fromX: 0, toX: -0.23, depth: 0.025, strips: 3 },
-  plyAt: noseLayers(0.23, 60, 30, 4),
-  elevatorTrimDeg: 3,
-};
+  // 1. 先端の形（nose）と折り返し回数（folds）から機体前後長・前縁後退角・キール形状を導出
+  let rootLE: number;
+  let rootTE: number;
+  let tipLE: number;
+  let tipTE: number;
+  let keelFromX: number;
+  let keelShape: 'tri' | 'rect' = 'tri';
+  let strips: number;
+  let elevatorChordFrac: number;
+  let elevatorSpanFrac: number;
+  let baseHalfSheet: number;
 
-/** ジェット型：後ろに大きく引いた細い翼と深い胴（いちばん速く、すぐ降りる） */
-const JET: PresetSpec = {
-  id: 'jet',
-  wing: {
-    rootLE: -0.02, rootTE: -0.28, tipLE: -0.24, tipTE: -0.285,
-    halfSpan: 0.075, dihedralDeg: 4, strips: 4,
-    elevatorChordFrac: 0.3, elevatorSpanFrac: 0.5,
-  },
-  keel: { fromX: 0, toX: -0.28, depth: 0.03, strips: 4, shape: 'tri' },
-  plyAt: noseLayers(0.28, 26, 16, 3),
-  elevatorTrimDeg: 3,
-  staticMargin: 0.07,
-};
+  if (nose === 'point') {
+    // とがり折り：A4長辺を活かした細長いデルタ翼。折り返し回数が多いほど前縁が強く後退する
+    rootLE = folds === 3 ? -0.02 : 0;
+    rootTE = -0.28;
+    tipLE = folds === 1 ? -0.165 : folds === 2 ? -0.20 : -0.24;
+    tipTE = folds === 3 ? -0.285 : -0.28;
+    keelFromX = folds === 3 ? 0 : -0.03;
+    strips = 4;
+    elevatorChordFrac = folds === 3 ? 0.3 : 0.22;
+    elevatorSpanFrac = 0.5;
+    baseHalfSheet = 0.115 - (folds - 2) * 0.01;
+  } else if (nose === 'lock') {
+    // ロック折り：先端を一度折り返して留める標準バランス型
+    rootLE = -0.03;
+    rootTE = -0.24;
+    tipLE = -0.11;
+    tipTE = -0.23;
+    keelFromX = -0.01;
+    strips = 5;
+    elevatorChordFrac = 0.22;
+    elevatorSpanFrac = 0.45;
+    baseHalfSheet = 0.127 - (folds - 2) * 0.006;
+  } else {
+    // 平折り：先端を大きく平らに折り返し、後退角の小さい広い翼弦を作る
+    const isFlatHeavy = folds === 3;
+    rootLE = isFlatHeavy ? -0.05 : folds === 2 ? -0.08 : -0.09;
+    rootTE = isFlatHeavy ? -0.25 : -0.23;
+    tipLE = isFlatHeavy ? -0.07 : folds === 2 ? -0.13 : -0.14;
+    tipTE = isFlatHeavy ? -0.245 : -0.22;
+    keelFromX = 0;
+    keelShape = isFlatHeavy ? 'rect' : 'tri';
+    strips = 5;
+    elevatorChordFrac = isFlatHeavy ? 0.18 : 0.2;
+    elevatorSpanFrac = 0.4;
+    baseHalfSheet = isFlatHeavy ? 0.132 : 0.15 - (folds - 2) * 0.006;
+  }
 
-/** ロック型：機首を折り返して留めた、やや後退した翼（素直に遠くまで） */
-const LOCK: PresetSpec = {
-  id: 'lock',
-  wing: {
-    rootLE: -0.03, rootTE: -0.24, tipLE: -0.11, tipTE: -0.23,
-    halfSpan: 0.105, dihedralDeg: 7, strips: 5,
-    elevatorChordFrac: 0.22, elevatorSpanFrac: 0.45,
-  },
-  keel: { fromX: -0.01, toX: -0.24, depth: 0.022, strips: 3 },
-  plyAt: noseLayers(0.24, 44, 26, 3.5),
-  elevatorTrimDeg: 3,
-  staticMargin: 0.07,
-};
+  // 2. 翼の大きさ（wing）と翼端仕上げ（tip）からキール深さと水平翼半幅を紙幅保存で折り分ける
+  let keelDepth: number;
+  if (wing === 'narrow') {
+    keelDepth = nose === 'flat' && folds === 3 ? 0.024 : 0.03;
+  } else if (wing === 'medium') {
+    keelDepth = nose === 'flat' && folds === 3 ? 0.018 : 0.022;
+  } else {
+    // wide：キールを浅く取って翼幅を最大化する
+    keelDepth = nose === 'flat' && folds === 3 ? 0.012 : nose === 'flat' ? 0.025 : 0.015;
+  }
 
-/** イカ型：四角く幅のある翼と平らな胴（ふわっと浮くが、風に流されやすい） */
-const SQUID: PresetSpec = {
-  id: 'squid',
-  wing: {
-    rootLE: -0.05, rootTE: -0.25, tipLE: -0.07, tipTE: -0.245,
-    halfSpan: 0.12, dihedralDeg: 5, strips: 5,
-    elevatorChordFrac: 0.18, elevatorSpanFrac: 0.4,
-  },
-  keel: { fromX: 0, toX: -0.25, depth: 0.012, strips: 3, shape: 'rect' },
-  plyAt: noseLayers(0.25, 70, 34, 4.5),
-  elevatorTrimDeg: 3,
-  staticMargin: 0.07,
-};
+  const winglet = tip === 'winglet' ? { height: 0.025, cantDeg: 10 } : undefined;
+  // 翼端板を折り上げた分だけ水平翼の半幅が短くなる
+  const wingletSpanLoss = winglet ? 0.018 : 0;
+  // 翼幅の折り分け量：narrow は狭く、medium は標準、wide は広く
+  const wingSpanBias = wing === 'narrow' ? 0 : wing === 'medium' ? (nose === 'point' ? 0.008 : 0) : nose === 'point' ? 0.014 : 0;
+  const rawHalfSpan = baseHalfSheet - keelDepth - wingletSpanLoss + wingSpanBias;
+  const halfSpan = Math.max(0.068, Math.min(0.132, rawHalfSpan));
 
-/** ウイングレット型：グライダーの翼端を折り上げた形（横風に強く、まっすぐ伸びる） */
-const HAWK: PresetSpec = {
-  id: 'hawk',
-  wing: {
-    rootLE: -0.07, rootTE: -0.23, tipLE: -0.12, tipTE: -0.22,
-    halfSpan: 0.11, dihedralDeg: 3, strips: 5,
-    elevatorChordFrac: 0.2, elevatorSpanFrac: 0.4,
-  },
-  keel: { fromX: 0, toX: -0.23, depth: 0.022, strips: 3 },
-  winglet: { height: 0.025, cantDeg: 10 },
-  plyAt: noseLayers(0.23, 60, 30, 4),
-  elevatorTrimDeg: 3,
-  staticMargin: 0.07,
-};
+  // 3. 仕上げ折り（tip）と折り重ねによるスプリングバック上反角・下反角
+  let dihedralDeg: number;
+  if (tip === 'anhedral') {
+    dihedralDeg = -6;
+  } else if (tip === 'winglet') {
+    dihedralDeg = 3;
+  } else if (nose === 'point') {
+    dihedralDeg = folds === 3 ? 4 : 7;
+  } else if (nose === 'lock') {
+    dihedralDeg = 7;
+  } else {
+    dihedralDeg = folds === 3 ? 5 : 9;
+  }
 
-/** コウモリ型：翼を下向きに折った（下反角）形。横の安定がなく、くるりと曲がっていく */
-const BAT: PresetSpec = {
-  id: 'bat',
-  wing: {
-    rootLE: -0.05, rootTE: -0.24, tipLE: -0.12, tipTE: -0.23,
-    halfSpan: 0.11, dihedralDeg: -6, strips: 5,
-    elevatorChordFrac: 0.2, elevatorSpanFrac: 0.4,
-  },
-  keel: { fromX: 0, toX: -0.24, depth: 0.022, strips: 3 },
-  plyAt: noseLayers(0.24, 52, 28, 4),
-  elevatorTrimDeg: 3,
-  staticMargin: 0.07,
-};
+  // 4. 折り返し回数（folds）から層重なり（PLY）分布と静安定余裕（重心位置）を導出
+  // folds が多いほど翼根に対する折り重ね層比（wingK/keelK）が増え、曲げ剛性・降伏角・前重心傾向が単調に増す
+  const len = Math.abs(rootTE);
+  const baseKeelK = nose === 'point' ? 30 : nose === 'lock' ? 44 : folds === 3 ? 70 : 60;
+  const baseWingK = nose === 'point' ? 22 : nose === 'lock' ? 26 : folds === 3 ? 34 : 30;
+  const pow = nose === 'point' ? 3 : nose === 'lock' ? 3.5 : folds === 3 ? 4.5 : 4;
+  const wingRatio = folds === 1 ? 0.4 : folds === 2 ? 1.0 : 1.65;
+  const keelK = baseKeelK;
+  const wingK = baseWingK * wingRatio;
+  const staticMargin = folds === 1 ? 0.064 : folds === 2 ? 0.07 : 0.071;
+
+  return {
+    id: matchedPreset ?? 'custom',
+    recipe,
+    wing: {
+      rootLE,
+      rootTE,
+      tipLE,
+      tipTE,
+      halfSpan,
+      dihedralDeg,
+      strips,
+      elevatorChordFrac,
+      elevatorSpanFrac,
+    },
+    keel: {
+      fromX: keelFromX,
+      toX: rootTE,
+      depth: keelDepth,
+      strips: nose === 'point' && folds === 3 ? 4 : 3,
+      shape: keelShape,
+    },
+    winglet,
+    plyAt: noseLayers(len, keelK, wingK, pow),
+    elevatorTrimDeg: 3,
+    staticMargin,
+  };
+}
 
 /** 水平面（翼＋エレベーター）から見た静安定余裕 */
 export function staticMarginOf(m: GliderAeroModel): number {
@@ -488,8 +537,8 @@ export function staticMarginOf(m: GliderAeroModel): number {
 function tunedPreset(spec: PresetSpec, paper: PaperSpec): GliderAeroModel {
   if (spec.staticMargin === undefined) return buildPreset(spec, paper);
   let lo = 0.05;
-  let hi = 8;
-  for (let i = 0; i < 40; i++) {
+  let hi = 60;
+  for (let i = 0; i < 44; i++) {
     const mid = Math.sqrt(lo * hi);
     if (staticMarginOf(buildPreset(spec, paper, mid)) < spec.staticMargin) lo = mid;
     else hi = mid;
@@ -497,12 +546,18 @@ function tunedPreset(spec: PresetSpec, paper: PaperSpec): GliderAeroModel {
   return buildPreset(spec, paper, Math.sqrt(lo * hi));
 }
 
-/** 並び順はリプレイURLの番号でもある（0 = dart, 1 = glide を変えないこと） */
-export const PRESET_IDS = ['dart', 'glide', 'jet', 'lock', 'squid', 'hawk', 'bat'] as const;
-export type PresetId = (typeof PRESET_IDS)[number];
+const foldModelCache = new Map<string, GliderAeroModel>();
 
-const SPECS: Record<PresetId, PresetSpec> = { dart: DART, glide: GLIDE, jet: JET, lock: LOCK, squid: SQUID, hawk: HAWK, bat: BAT };
+/** 折り方の組み合わせから空力・剛性モデルを生成する（決定論的・キャッシュ付き） */
+export function buildGliderFromFold(recipe: FoldRecipe, paper: PaperSpec = COPY_A4): GliderAeroModel {
+  const key = `${paper.id}:${recipeKey(recipe)}`;
+  const cached = foldModelCache.get(key);
+  if (cached) return cached;
+  const model = tunedPreset(specFromFold(recipe), paper);
+  foldModelCache.set(key, model);
+  return model;
+}
 
 export const PRESETS: Record<PresetId, GliderAeroModel> = Object.fromEntries(
-  PRESET_IDS.map((id) => [id, tunedPreset(SPECS[id], COPY_A4)]),
+  PRESET_IDS.map((id) => [id, buildGliderFromFold(PRESET_RECIPES[id], COPY_A4)]),
 ) as Record<PresetId, GliderAeroModel>;

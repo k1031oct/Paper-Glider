@@ -79,6 +79,41 @@
   .stg svg { width: 34px; height: 30px; }
   .stg b { position: absolute; left: 4px; top: 1px; font: 700 10px var(--mono); color: var(--text-secondary); }
   .stg.sel b { color: var(--accent-primary); }
+  .fold-open-btn { width: 54px; height: 54px; border-radius: 14px; border: 2px solid var(--accent-physics); background: rgba(30,60,72,0.88); color: var(--text-primary); display: grid; place-items: center; cursor: pointer; padding: 0; }
+  .fold-open-btn svg { width: 32px; height: 32px; }
+  /* 折り紙フェーズパネル */
+  .origami { position: absolute; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(94vw, 760px);
+    background: rgba(27,42,36,0.88); border: 2px solid var(--border-chalk); border-radius: 16px; padding: 12px 14px; box-sizing: border-box;
+    color: var(--text-primary); font-family: var(--mono); backdrop-filter: blur(6px); display: flex; flex-direction: column; gap: 10px; }
+  .origami.hidden { display: none !important; }
+  .origami-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .origami-title { display: flex; align-items: baseline; gap: 8px; }
+  .origami-title b { font-size: 16px; color: var(--accent-primary); letter-spacing: 0.06em; }
+  .origami-title small { font-size: 11px; color: var(--text-secondary); }
+  .origami-stats { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--text-secondary); }
+  .origami-stat { display: flex; align-items: center; gap: 5px; }
+  .origami-bar { width: 52px; height: 6px; border-radius: 3px; background: rgba(244,241,234,0.16); overflow: hidden; }
+  .origami-bar i { display: block; height: 100%; background: var(--accent-physics); border-radius: 3px; transition: width 0.18s ease; }
+  .origami-presets { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+  .origami-presets .btn { width: 44px; height: 44px; border-radius: 10px; flex: 0 0 auto; }
+  .origami-presets .btn svg { width: 36px; height: 36px; }
+  .origami-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+  .origami-axis { display: flex; flex-direction: column; gap: 4px; }
+  .origami-axis-label { font-size: 11px; color: var(--text-secondary); letter-spacing: 0.04em; }
+  .origami-opts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .fold-opt { height: 42px; border-radius: 10px; border: 1.5px solid var(--border-chalk); background: rgba(36,54,47,0.86); color: var(--text-primary);
+    font: 700 11px var(--mono); display: flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; padding: 0 6px; }
+  .fold-opt svg { width: 22px; height: 22px; flex: 0 0 auto; }
+  .fold-opt.sel { border-color: var(--accent-primary); background: rgba(47,69,60,0.98); color: var(--accent-primary); box-shadow: 0 0 0 2px rgba(242,183,5,0.22); }
+  .origami-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .origami-hint { font-size: 11px; color: var(--text-secondary); }
+  .origami-go { height: 44px; padding: 0 20px; border-radius: 12px; border: 2px solid var(--accent-primary); background: var(--accent-primary); color: #1B2A24;
+    font: 800 14px var(--mono); letter-spacing: 0.06em; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+  .origami-go svg { width: 20px; height: 20px; }
+  @media (max-width: 600px) {
+    .origami-grid { grid-template-columns: 1fr; gap: 6px; }
+    .fold-opt { height: 36px; font-size: 10px; }
+  }
   @media (max-width: 420px) { .logo small { display: none; } .combo i { width: 10px; height: 10px; } }
   .hidden { display: none !important; }
 </style>
@@ -105,7 +140,19 @@
   </div>
   <button class="airbtn" id="airView" aria-label="air view"><svg viewBox="0 0 34 30"><path d="M4 11 C10 7 14 15 20 11 S28 7 30 9" fill="none" stroke="#F4F1EA" stroke-width="2.2" stroke-linecap="round"/><path d="M4 18 C10 14 14 22 20 18 S28 14 30 16" fill="none" stroke="#F4F1EA" stroke-width="2.2" stroke-linecap="round"/><path d="M24 27 V20 M21.5 22.5 L24 20 L26.5 22.5" fill="none" stroke="#4CC9F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <div class="airlegend" id="airLegend"><i style="background:#4CC9F0"></i>↑<i style="background:#F4F1EA"></i>→<i style="background:#E05A47"></i>↓</div>
-  <div class="dock" id="dock"><div class="planes" id="planes"></div><div class="planeinfo" id="planeInfo"></div></div>
+  <div class="dock" id="dock"><div class="planes" id="planes"><button class="fold-open-btn" id="openOrigami" aria-label="折り紙フェーズ" title="折り直す (F)"><svg viewBox="0 0 32 32"><path d="M5 18 L27 7 L19 25 L14 19 Z" fill="none" stroke="#F4F1EA" stroke-width="2.2" stroke-linejoin="round"/><path d="M27 7 L14 19 L14 25 L17 21" fill="none" stroke="#4CC9F0" stroke-width="1.8" stroke-linejoin="round"/></svg></button></div><div class="planeinfo" id="planeInfo"></div></div>
+  <div class="origami hidden" id="origamiPanel">
+    <div class="origami-head">
+      <div class="origami-title"><b id="origamiName">DART</b><small id="origamiSpec"></small></div>
+      <div class="origami-stats" id="origamiStats"></div>
+    </div>
+    <div class="origami-presets" id="origamiPresets"></div>
+    <div class="origami-grid" id="origamiGrid"></div>
+    <div class="origami-foot">
+      <div class="origami-hint">ドラッグで回転・折り方を選んで飛ばす</div>
+      <button class="origami-go" id="origamiLaunch" aria-label="飛ばす"><svg viewBox="0 0 24 24"><path d="M3 12 L21 4 L15 20 L11 13 Z" fill="#1B2A24"/></svg>飛ばす</button>
+    </div>
+  </div>
   <canvas class="elev" id="elev" width="260" height="260"></canvas>
   <div class="result" id="result">
     <svg class="stamp" id="stamp" viewBox="0 0 100 100"><path d="M50 12 C76 10 90 30 86 52 C82 76 58 90 36 84 C14 78 8 52 18 34 C26 20 42 16 56 20 C72 25 78 44 70 58 C62 72 44 74 36 64" fill="none" stroke="#E05A47" stroke-width="5" stroke-linecap="round"/></svg>
@@ -116,6 +163,7 @@
     <div class="tools">
       <button class="tool" id="share" aria-label="replay link"><svg viewBox="0 0 26 26"><path d="M11 15 L15 11" stroke="#2a2a2a" stroke-width="2.4" stroke-linecap="round"/><path d="M9.5 12.5 L6.5 15.5 A3.5 3.5 0 0 0 11.5 20.5 L14.5 17.5" fill="none" stroke="#2a2a2a" stroke-width="2.4" stroke-linecap="round"/><path d="M16.5 13.5 L19.5 10.5 A3.5 3.5 0 0 0 14.5 5.5 L11.5 8.5" fill="none" stroke="#2a2a2a" stroke-width="2.4" stroke-linecap="round"/></svg></button>
       <button class="tool" id="gif" aria-label="gif"><svg viewBox="0 0 26 26"><rect x="3" y="6" width="20" height="14" rx="2" fill="none" stroke="#2a2a2a" stroke-width="2.2"/><path d="M3 10 H23 M3 16 H23" stroke="#2a2a2a" stroke-width="1.4" stroke-dasharray="2 2.5"/><path d="M11 10.5 L16 13 L11 15.5 Z" fill="#E05A47"/></svg></button>
+      <button class="tool" id="resultOrigami" aria-label="折り直す"><svg viewBox="0 0 26 26"><path d="M4 14 L22 5 L16 21 L12 15 Z" fill="none" stroke="#2a2a2a" stroke-width="2" stroke-linejoin="round"/><path d="M22 5 L12 15" stroke="#4CC9F0" stroke-width="1.8"/></svg></button>
     </div>
   </div>
   <div class="rec" id="rec"></div>

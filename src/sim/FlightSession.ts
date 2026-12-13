@@ -1,6 +1,7 @@
 import { AirField } from './AirField';
 import { GliderBody } from './GliderBody';
-import { PRESETS, type PresetId } from './GliderModel';
+import { buildGliderFromFold, PRESET_RECIPES, type FoldRecipe, type PresetId } from './GliderModel';
+import { presetIdForRecipe } from './OrigamiFold';
 import type { StageSpec } from './Stage';
 import { framesAt } from './Frames';
 import { WakeField } from './WakeField';
@@ -22,6 +23,7 @@ export interface FlightResult {
   readonly score: number;
   readonly endReason: 'ground' | 'obstacle' | 'timeout';
   readonly presetId: PresetId;
+  readonly recipe: FoldRecipe;
   readonly frames: readonly FlightFrame[];
 }
 
@@ -51,9 +53,10 @@ export class FlightSession {
   /** リプレイ再生中の軌跡（物理を回さず、記録どおりに動かす） */
   public replayFrames: readonly FlightFrame[] | null = null;
   public replaySpeed = 1;
-  private replayStats: Omit<FlightResult, 'frames' | 'presetId' | 'endReason'> | null = null;
+  private replayStats: Omit<FlightResult, 'frames' | 'presetId' | 'recipe' | 'endReason'> | null = null;
   public phase: Phase = 'aim';
   public presetId: PresetId = 'dart';
+  public foldRecipe: FoldRecipe = PRESET_RECIPES.dart;
   public body: GliderBody;
   /** 0〜1 の溜め（パワーサークル）。段階は ceil(charge*5) */
   public charge = 0;
@@ -93,7 +96,7 @@ export class FlightSession {
       this.air.warmUp(4);
       this.warmUpRemaining = 26;
     }
-    this.body = new GliderBody(PRESETS[this.presetId]);
+    this.body = new GliderBody(buildGliderFromFold(this.foldRecipe));
     this.resetAim();
   }
 
@@ -101,16 +104,21 @@ export class FlightSession {
     return Math.max(0, Math.min(5, Math.ceil(this.charge * 5 - 1e-6)));
   }
 
-  public selectPreset(id: PresetId): void {
+  public selectFold(recipe: FoldRecipe): void {
     if (this.phase === 'flight' && !this.replayFrames) return;
-    this.presetId = id;
+    this.foldRecipe = recipe;
+    this.presetId = presetIdForRecipe(recipe) ?? 'dart';
     this.resetAim();
+  }
+
+  public selectPreset(id: PresetId): void {
+    this.selectFold(PRESET_RECIPES[id]);
   }
 
   public resetAim(): void {
     this.stopReplay();
     this.phase = 'aim';
-    this.body = new GliderBody(PRESETS[this.presetId]);
+    this.body = new GliderBody(buildGliderFromFold(this.foldRecipe));
     this.body.frozen = true;
     this.charge = 0;
     this.flightTime = 0;
@@ -242,9 +250,16 @@ export class FlightSession {
   }
 
   /** 記録した軌跡を再生する（リプレイURL・GIF 用）。終わると結果カード用の result が入る */
-  public startReplay(presetId: PresetId, frames: readonly FlightFrame[], stats: Omit<FlightResult, 'frames' | 'presetId' | 'endReason'>, speed = 1): void {
+  public startReplay(
+    presetId: PresetId,
+    frames: readonly FlightFrame[],
+    stats: Omit<FlightResult, 'frames' | 'presetId' | 'recipe' | 'endReason'>,
+    speed = 1,
+    recipe?: FoldRecipe,
+  ): void {
     if (frames.length < 2) return;
-    this.selectPreset(presetId);
+    if (recipe) this.selectFold(recipe);
+    else this.selectPreset(presetId);
     this.replayFrames = frames;
     this.replayStats = stats;
     this.replaySpeed = speed;
@@ -287,7 +302,7 @@ export class FlightSession {
         this.body.vel = [0, 0, 0];
         const st = this.replayStats!;
         this.thermalCombo = st.thermalCombo;
-        this.result = { ...st, endReason: 'ground', presetId: this.presetId, frames: fr };
+        this.result = { ...st, endReason: 'ground', presetId: this.presetId, recipe: this.foldRecipe, frames: fr };
       }
     }
   }
@@ -434,6 +449,7 @@ export class FlightSession {
       score: Math.round(distance * 10 + maxAlt * 5 + combo * 150),
       endReason: this.endReason,
       presetId: this.presetId,
+      recipe: this.foldRecipe,
       frames: this.frames,
     };
   }
