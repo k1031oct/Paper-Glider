@@ -5,48 +5,27 @@ import { recipeKey } from '../sim/OrigamiFold';
 import { CLASSROOM_WINDOW, type StageSpec } from '../sim/Stage';
 import type { V3 } from '../sim/vec';
 import { AirViz } from './AirViz';
+import { HAZE, NatureBake, makeSkyDome } from './Bake';
 import { cardboardBox, cardboardIncinerator, cardboardTree, cardboardVent, schoolFrontTexture } from './Cardboard';
-import { PostFx } from './PostFx';
+import { Flame, makeSmokeMaterial } from './FireSmoke';
 import { GliderMesh } from './GliderMesh';
-import { makeDotTexture, makeGroundTexture, makePaperTexture } from './Textures';
+import { makeGround, type Ground } from './Ground';
+import { PostFx } from './PostFx';
+import { Scenery, makeFloorTexture } from './Scenery';
+import { makeDotTexture, makePaperTexture } from './Textures';
 
 export type GfxQuality = 'high' | 'low';
 
-const CHALK = 0xf4f1ea;
 const PHYSICS = 0x4cc9f0;
+const CHIMNEY_TOP = 7.45;
+const SMOKE_LIFE = 12;
 const DUST_COUNT_HIGH = 900;
 /** 太陽の向き（地面から見た太陽の方向。午後、校庭の正面右手から。校舎の正面と店の正面に日が当たる） */
 const SUN_DIR = new THREE.Vector3(0.32, 0.74, 0.58).normalize();
 const SHADOW_SPAN = 34;
-
-/** 空のドーム：天頂の青 → 地平線の霞、太陽のまわりのにじみ（霧の影響は受けない） */
-function makeSkyDome(sunDir: THREE.Vector3): THREE.Mesh {
-  const mat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-    uniforms: { uSun: { value: sunDir.clone() } },
-    vertexShader: `varying vec3 vDir; void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w; }`,
-    fragmentShader: `
-      uniform vec3 uSun; varying vec3 vDir;
-      void main() {
-        float h = clamp(vDir.y, -0.2, 1.0);
-        vec3 zenith = vec3(0.05, 0.19, 0.55);
-        vec3 horizon = vec3(0.74, 0.71, 0.62);
-        vec3 col = mix(horizon, zenith, pow(max(h, 0.0), 0.55));
-        float s = max(dot(normalize(vDir), uSun), 0.0);
-        col += vec3(1.0, 0.86, 0.62) * (pow(s, 8.0) * 0.25 + pow(s, 600.0) * 2.5);
-        if (h < 0.0) col = mix(horizon, vec3(0.25, 0.3, 0.18), clamp(-h * 4.0, 0.0, 1.0));
-        gl_FragColor = vec4(col, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`,
-  });
-  const m = new THREE.Mesh(new THREE.SphereGeometry(1200, 32, 16), mat);
-  m.renderOrder = -10;
-  m.frustumCulled = false;
-  return m;
-}
+/** 霞の濃さ：ふだん／気流ビュー（俯瞰で遠くまで見る） */
+const FOG_NEAR_GROUND = 0.0012;
+const FOG_AIR_VIEW = 0.0008;
 
 const DUST_COUNT_LOW = 400;
 
@@ -78,6 +57,11 @@ export class Scene3D {
   private readonly airViz = new AirViz();
   private readonly sun: THREE.DirectionalLight;
   private readonly sky: THREE.Mesh;
+  private readonly bake: NatureBake;
+  private readonly ground: Ground;
+  private readonly scenery: Scenery;
+  private readonly flames: Flame[] = [];
+  private readonly smokeMat: THREE.ShaderMaterial;
   private readonly post: PostFx;
   private shadowSpan = 0;
   private time = 0;
@@ -106,13 +90,20 @@ export class Scene3D {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
-    // 空：天頂の青 → 地平線の霞、太陽のまわりの光
-    this.sky = makeSkyDome(SUN_DIR);
+    // 空・土・草・アスファルトの素材は起動時に一度だけ焼き込む
+    const high = quality === 'high';
+    this.bake = new NatureBake(this.renderer, SUN_DIR, high);
+    this.sky = makeSkyDome(this.bake.sky, SUN_DIR);
     this.scene.add(this.sky);
-    this.scene.fog = new THREE.Fog(0xd9d6cc, 160, 820);
+    this.scene.fog = new THREE.FogExp2(HAZE, FOG_NEAR_GROUND);
 
-    // 空の照り返しと地面の照り返し（土色）
-    this.scene.add(new THREE.HemisphereLight(0xd6e6ff, 0x8a6e4e, 0.6));
+    // 空の照り返しと地面の照り返し（土色）。高画質では焼いた空そのものを環境光にする
+    if (high) this.updateEnvironment();
+    else this.scene.add(new THREE.HemisphereLight(0xbfd8ff, 0x9a7c56, 1.15));
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.bake.run();
+      if (high) this.updateEnvironment();
+    });
     this.sun = new THREE.DirectionalLight(0xfff0d8, 3.1);
     this.sun.castShadow = true;
     const sm = quality === 'high' ? 2048 : 1024;
@@ -129,7 +120,10 @@ export class Scene3D {
 
     this.post = new PostFx(this.renderer, this.scene, this.camera, quality === 'high');
 
-    this.buildGround();
+    const furnace = stage.heatSources.find((h) => h.kind === 'incinerator');
+    this.ground = makeGround(this.bake, stage.obstacles, furnace ? { x: furnace.pos[0], z: furnace.pos[2] - 2.2 } : null, high);
+    this.scenery = new Scenery(SUN_DIR, high);
+    this.scene.add(this.ground.mesh, this.scenery.group);
     this.buildObstacles();
     this.buildHeatSources();
 
@@ -183,16 +177,34 @@ export class Scene3D {
     this.scene.add(this.wakePts);
 
     // 焼却炉の煙
-    const sn = 160;
+    const sn = high ? 160 : 100;
     this.smokePos = new Float32Array(sn * 3);
     this.smokeAge = new Float32Array(sn);
-    for (let i = 0; i < sn; i++) this.smokeAge[i] = Math.random() * 12;
+    const seeds = new Float32Array(sn);
+    for (let i = 0; i < sn; i++) {
+      // 最初から煙突の上に立ち昇った状態で始める
+      this.smokeAge[i] = Math.random() * SMOKE_LIFE;
+      seeds[i] = Math.random();
+      if (!furnace) continue;
+      this.smokePos[i * 3] = furnace.pos[0] + this.smokeAge[i] * 0.4;
+      this.smokePos[i * 3 + 1] = CHIMNEY_TOP + this.smokeAge[i] * 1.2;
+      this.smokePos[i * 3 + 2] = furnace.pos[2];
+    }
     const sg = new THREE.BufferGeometry();
     sg.setAttribute('position', new THREE.BufferAttribute(this.smokePos, 3));
-    this.smoke = new THREE.Points(
-      sg,
-      new THREE.PointsMaterial({ color: 0x9c958a, size: 2.6, map: dotTex, alphaTest: 0.02, sizeAttenuation: true, transparent: true, opacity: 0.45, depthWrite: false }),
-    );
+    sg.setAttribute('aAge', new THREE.BufferAttribute(this.smokeAge, 1));
+    sg.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
+    this.smokeMat = makeSmokeMaterial(this.bake.noise, SUN_DIR);
+    this.smoke = new THREE.Points(sg, this.smokeMat);
+    // 炎：焼却炉の口（校庭の中央向き）と煙突の先
+    if (furnace) {
+      const [fx, , fz] = furnace.pos;
+      this.flames.push(
+        new Flame(this.bake.noise, new THREE.Vector3(fx, 0.42, fz - 1.6), 1.7, 1.3, 0.13, 0.5),
+        new Flame(this.bake.noise, new THREE.Vector3(fx, CHIMNEY_TOP - 0.2, fz), 0.95, 1.5, 0.61),
+      );
+      for (const f of this.flames) this.scene.add(f.mesh);
+    }
     this.smoke.frustumCulled = false;
     this.scene.add(this.smoke);
   }
@@ -206,6 +218,7 @@ export class Scene3D {
   public resize(w: number, h: number): void {
     this.renderer.setSize(w, h, false);
     this.post.setSize(w, h, this.renderer.getPixelRatio());
+    this.smokeMat.uniforms.uViewH.value = h * this.renderer.getPixelRatio();
     this.camera.aspect = w / h;
     this.camera.fov = w / h < 1 ? 74 : 62;
     this.camera.updateProjectionMatrix();
@@ -273,9 +286,7 @@ export class Scene3D {
     this.shadow.scale.setScalar(1 + h * 0.05);
 
     this.updateWake(session);
-    const fog = this.scene.fog as THREE.Fog;
-    fog.near = this.airView && session.phase === 'aim' ? 380 : 120;
-    fog.far = this.airView && session.phase === 'aim' ? 1100 : 700;
+    (this.scene.fog as THREE.FogExp2).density = this.airView && session.phase === 'aim' ? FOG_AIR_VIEW : FOG_NEAR_GROUND;
     if (this.airView && session.phase === 'aim') {
       const l = this.stage.launch;
       this.airViz.updateField(session, [3, 10, 20], l[0] - 6, l[0] + 170, -54, 54, 9);
@@ -286,6 +297,8 @@ export class Scene3D {
     }
     this.updateDust(session, dt);
     this.updateSmoke(session, dt);
+    this.updateFire(session);
+    this.scenery.update(this.time);
     this.updateRings(session, dt);
     this.updateCamera(session, dt);
     this.updateSun(session);
@@ -509,11 +522,11 @@ export class Scene3D {
     const u = this.tmpV;
     for (let i = 0; i < n; i++) {
       this.smokeAge[i] += dt;
-      if (this.smokeAge[i] > 12) {
+      if (this.smokeAge[i] > SMOKE_LIFE) {
         this.smokeAge[i] = 0;
-        p[i * 3] = src.pos[0] + (Math.random() - 0.5) * 0.8;
-        p[i * 3 + 1] = 7.5;
-        p[i * 3 + 2] = src.pos[2] + (Math.random() - 0.5) * 0.8;
+        p[i * 3] = src.pos[0] + (Math.random() - 0.5) * 0.4;
+        p[i * 3 + 1] = CHIMNEY_TOP;
+        p[i * 3 + 2] = src.pos[2] + (Math.random() - 0.5) * 0.4;
       }
       s.air.sample([p[i * 3], p[i * 3 + 1], p[i * 3 + 2]], u);
       p[i * 3] += u[0] * dt + (Math.random() - 0.5) * 0.05;
@@ -521,6 +534,29 @@ export class Scene3D {
       p[i * 3 + 2] += u[2] * dt + (Math.random() - 0.5) * 0.05;
     }
     (this.smoke.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.smoke.geometry.attributes.aAge as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  /** 炎：その場の風になびかせ、地面への照り返しをゆらす */
+  private updateFire(s: FlightSession): void {
+    if (this.flames.length === 0) return;
+    const u = this.tmpV;
+    for (const f of this.flames) {
+      const p = f.mesh.position;
+      s.air.sample([p.x, p.y + 0.5, p.z], u);
+      f.update(this.time, u[0], u[2]);
+    }
+    const t = this.time;
+    this.ground.setFireGlow(0.9 + 0.22 * Math.sin(t * 9.1) + 0.16 * Math.sin(t * 15.7 + 1) + 0.1 * Math.sin(t * 27.3));
+  }
+
+  /** 焼いた空から環境光を作る */
+  private updateEnvironment(): void {
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment?.dispose();
+    this.scene.environment = pmrem.fromCubemap(this.bake.sky).texture;
+    this.scene.environmentIntensity = 0.55;
+    pmrem.dispose();
   }
 
   /** サーマルの輪：熱源の上で、格子の上昇気流が強い高さにゆっくり昇る輪を出す */
@@ -538,31 +574,6 @@ export class Scene3D {
       const fade = Math.sin(r.phase * Math.PI);
       (r.mesh.material as THREE.MeshBasicMaterial).opacity = 0.45 * strength * fade;
     }
-  }
-
-  private buildGround(): void {
-    const tex = makeGroundTexture();
-    const yard = new THREE.Mesh(new THREE.PlaneGeometry(400, 200), new THREE.MeshStandardMaterial({ map: tex, roughness: 1 }));
-    yard.rotation.x = -Math.PI / 2;
-    yard.position.set(200, 0, 0);
-    yard.receiveShadow = true;
-    this.scene.add(yard);
-    // 商店街の通り（アスファルト）とセンターライン
-    const street = new THREE.Mesh(new THREE.PlaneGeometry(180, 200), new THREE.MeshStandardMaterial({ color: 0x8c877d, roughness: 0.9 }));
-    street.rotation.x = -Math.PI / 2;
-    street.position.set(390, 0.015, 0);
-    street.receiveShadow = true;
-    this.scene.add(street);
-    const lane = new THREE.Mesh(new THREE.PlaneGeometry(180, 0.4), new THREE.MeshStandardMaterial({ color: CHALK, roughness: 0.8 }));
-    lane.rotation.x = -Math.PI / 2;
-    lane.position.set(390, 0.03, 0);
-    lane.receiveShadow = true;
-    this.scene.add(lane);
-    const field = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshStandardMaterial({ color: 0x7d8f5a, roughness: 1 }));
-    field.rotation.x = -Math.PI / 2;
-    field.position.set(200, -0.05, 0);
-    field.receiveShadow = true;
-    this.scene.add(field);
   }
 
   private buildObstacles(): void {
@@ -600,7 +611,7 @@ export class Scene3D {
         }
         this.scene.add(cardboardBox([o.min[0], 0, o.min[2]], [o.min[0] + 18, o.max[1], o.max[2]], 'school'));
         // 教室の床と窓枠（手元の雰囲気）
-        const floor = new THREE.Mesh(new THREE.BoxGeometry(4, 0.15, 6), new THREE.MeshStandardMaterial({ color: 0x9a7650, roughness: 0.8 }));
+        const floor = new THREE.Mesh(new THREE.BoxGeometry(4, 0.15, 6), new THREE.MeshStandardMaterial({ map: makeFloorTexture(), roughness: 0.55 }));
         floor.position.set(x0 - 2, hole.y0 - 0.075, 0);
         floor.receiveShadow = true;
         const sill = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.08, 3.2), new THREE.MeshStandardMaterial({ color: 0xece5d6, roughness: 0.6 }));
@@ -625,12 +636,6 @@ export class Scene3D {
     this.stage.heatSources.forEach((s, idx) => {
       if (s.kind === 'incinerator') {
         this.scene.add(cardboardIncinerator(s.pos));
-      } else if (s.kind === 'asphalt') {
-        const pad = new THREE.Mesh(new THREE.CircleGeometry(s.radius * 0.9, 40), new THREE.MeshStandardMaterial({ color: 0x4b4b50, roughness: 0.55 }));
-        pad.rotation.x = -Math.PI / 2;
-        pad.position.set(s.pos[0], 0.04, s.pos[2]);
-        pad.receiveShadow = true;
-        this.scene.add(pad);
       } else if (s.kind === 'vent') {
         this.scene.add(cardboardVent(s.pos));
       }

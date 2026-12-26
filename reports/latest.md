@@ -1,13 +1,13 @@
-# Measurement Report (2026-12-13 / c03a7f9)
+# Measurement Report (2026-12-26 / c15950c)
 
 ## メタ情報
-- executed_at: 2026-12-13 13:47:27 JST
-- branch: main
-- commit: c03a7f915890174d7362a2f61dd6c06dfd69f9ad (c03a7f9)
-- commit_subject: 折り紙フェーズ（折り方レシピ導出・UI画面遷移・全81組合せスイープ測定）を実装
+- executed_at: 2026-12-26 14:24:39 JST
+- branch: claude/project-thread-n67wxb
+- commit: c15950c579ea9ab6d0af06dc45c89aaa61e8e1bf (c15950c)
+- commit_subject: 結果画面を黒板風にし、地面の小石を細かくする
 - working_tree_dirty: false
 - overall_status: EXIT_0
-- previous_report: 2026-12-13-a26efd4.md
+- previous_report: 2026-12-26-6e78572.md
 
 ## 物理モデル実装仕様（剛性・形状ごとの空力特性）
 - 翼剛性・弾塑性たわみ（コミット `b4f0e35` 以降）:
@@ -21,9 +21,9 @@
 ## 実行サマリ
 | step | command | exit_code | duration_ms |
 | --- | --- | ---: | ---: |
-| smoke | `node scripts/build-win.mjs --bundle-only && node scripts/smoke.mjs --timing-out reports\assets\2026-12-13-c03a7f9\_smoke.json` | 0 | 64343.8 |
-| measure | `node scripts/measure.mjs --json-out reports\assets\2026-12-13-c03a7f9\_measure.json` | 0 | 761221.9 |
-| visual | `node scripts/visual.mjs --out-dir reports\assets\2026-12-13-c03a7f9 --json-out reports\assets\2026-12-13-c03a7f9\_visual.json` | 0 | 24918.8 |
+| smoke | `node scripts/build-win.mjs --bundle-only && node scripts/smoke.mjs --timing-out reports/assets/2026-12-26-c15950c/_smoke.json` | 0 | 60099.5 |
+| measure | `node scripts/measure.mjs --json-out reports/assets/2026-12-26-c15950c/_measure.json` | 0 | 743924.0 |
+| visual | `node scripts/visual.mjs --out-dir reports/assets/2026-12-26-c15950c --json-out reports/assets/2026-12-26-c15950c/_visual.json` | 0 | 26904.5 |
 
 ## smoke 時間内訳と高速化前後比較
 - mode: fast
@@ -33,95 +33,93 @@
 
 | phase | before_ms (realtime) | after_ms (current) | Δms |
 | --- | ---: | ---: | ---: |
-| build_bundle_ms | 5214.1 | 5268.4 | +54.3 |
-| browser_launch_ms | 560.8 | 1034.6 | +473.8 |
-| page_load_ms | 3401.3 | 1609.0 | -1792.3 |
-| air_view_ms | 9907.5 | 4776.9 | -5130.6 |
-| throw_1_ms | 43539.0 | 5784.6 | -37754.4 |
-| again_btn_ms | 1967.1 | 1802.3 | -164.8 |
-| throw_2_ms | 86644.2 | 4281.5 | -82362.7 |
-| space_retry_ms | 2626.3 | 1589.5 | -1036.8 |
-| throw_3_ms | 45758.0 | 4377.0 | -41381.0 |
-| share_ms | 2582.2 | 2115.2 | -467.0 |
-| gif_ms | 31168.5 | 16385.8 | -14782.7 |
-| replay_url_ms | 48240.7 | 6572.9 | -41667.8 |
-| browser_close_ms | 140.8 | 202.5 | +61.7 |
-| origami_phase_ms | n/a | 8000.7 | n/a |
-| total_smoke_script_ms | 276536.8 | 58532.7 | -218004.1 |
-| total_with_build_ms | 281750.9 | 64343.8 | -217407.1 |
+| build_bundle_ms | 5214.1 | 3335.2 | -1878.9 |
+| browser_launch_ms | 560.8 | 433.4 | -127.4 |
+| page_load_ms | 3401.3 | 3620.7 | +219.4 |
+| air_view_ms | 9907.5 | 4338.5 | -5569.0 |
+| throw_1_ms | 43539.0 | 5326.6 | -38212.4 |
+| again_btn_ms | 1967.1 | 1575.2 | -391.9 |
+| throw_2_ms | 86644.2 | 4077.0 | -82567.2 |
+| space_retry_ms | 2626.3 | 1635.4 | -990.9 |
+| throw_3_ms | 45758.0 | 4064.6 | -41693.4 |
+| share_ms | 2582.2 | 1806.4 | -775.8 |
+| gif_ms | 31168.5 | 13475.8 | -17692.7 |
+| replay_url_ms | 48240.7 | 6426.4 | -41814.3 |
+| browser_close_ms | 140.8 | 68.4 | -72.4 |
+| origami_phase_ms | n/a | 9612.2 | n/a |
+| total_smoke_script_ms | 276536.8 | 56461.0 | -220075.8 |
+| total_with_build_ms | 281750.9 | 60099.5 | -221651.4 |
 
 ## ビルドサイズ
 | file | raw_kb | gzip_kb | raw_bytes | gzip_bytes |
 | --- | ---: | ---: | ---: | ---: |
-| dist/web/index.html | 16.88 | 4.38 | 17280 | 4481 |
-| dist/web/assets/index-CaviPOj2.js | 663.56 | 175.46 | 679490 | 179667 |
-| desktop/bundle.html | 680.40 | 179.94 | 696727 | 184261 |
-| dist/win-64/PaperGlider.exe | 50973.31 | 45637.44 | 52196671 | 46732740 |
+| dist/web/index.html | 17.16 | 4.47 | 17567 | 4579 |
+| dist/web/assets/index-CNd_NWuI.js | 705.62 | 189.69 | 722559 | 194244 |
+| desktop/bundle.html | 722.74 | 194.33 | 740083 | 198993 |
 
 ## 描画速度
 - viewport: 960x540
 - gfx: low
 - stage: schoolyard
 - gl_backend: swiftshader
-- webgl_renderer: unknown
+- webgl_renderer: ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)
 
 | phase | samples | avg_fps | avg_ms | p50_ms | p95_ms | max_ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| aim | 40 | 9.80 | 102.08 | 83.30 | 100.00 | 1416.70 |
-| flight | 45 | 13.17 | 75.92 | 83.30 | 83.40 | 83.40 |
+| aim | 45 | 12.56 | 79.63 | 83.30 | 83.40 | 83.40 |
+| flight | 45 | 14.14 | 70.74 | 66.70 | 83.30 | 83.40 |
 
 ## 前回との差分
-- baseline: 2026-12-13-a26efd4.md (source: json)
+- baseline: 2026-12-26-6e78572.md (source: json)
 
 ### ビルドサイズ差分
 | file | Δraw_kb | Δgzip_kb | Δraw_bytes |
 | --- | ---: | ---: | ---: |
-| dist/web/index.html | +4.59 | +0.92 | +4697 |
-| dist/web/assets/index-CaviPOj2.js | +7.81 | +2.64 | +8004 |
-| desktop/bundle.html | +12.41 | +3.49 | +12701 |
-| dist/win-64/PaperGlider.exe | +0.00 | +0.00 | +0 |
+| dist/web/index.html | +0.35 | +0.11 | +349 |
+| dist/web/assets/index-CNd_NWuI.js | +0.00 | +0.00 | +2 |
+| desktop/bundle.html | +0.35 | +0.13 | +351 |
 
 ### 描画速度差分
 | phase | Δavg_fps | Δavg_ms | Δp95_ms |
 | --- | ---: | ---: | ---: |
-| aim | -1.79 | +15.79 | +0.00 |
-| flight | -0.13 | +0.74 | +0.00 |
+| aim | +1.26 | -8.88 | -16.60 |
+| flight | +1.10 | -5.92 | -0.10 |
 
 ### ステージ × 機体 飛行測定差分
 | stage | preset | Δdistance_m | Δflight_time_s | Δmax_alt_m | Δscore | Δpitch_std_deg | Δroll_std_deg | Δmax_lat_m | Δv_avg_ms |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| schoolyard | dart | -8.99 | -4.17 | -0.18 | -91 | +0.26 | -1.16 | -13.35 | +0.74 |
-| schoolyard | glide | -1.62 | -0.49 | -0.03 | -17 | -0.19 | -0.02 | -0.37 | +0.07 |
-| schoolyard | jet | -2.66 | -0.44 | -0.01 | -27 | +0.77 | -0.11 | -0.07 | +0.04 |
+| schoolyard | dart | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| schoolyard | glide | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| schoolyard | jet | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
 | schoolyard | lock | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
-| schoolyard | squid | -1.02 | -0.34 | -0.02 | -11 | -0.19 | -0.01 | -0.16 | +0.04 |
-| schoolyard | hawk | +0.00 | -0.44 | -0.03 | +0 | +0.10 | -0.13 | -1.50 | +0.18 |
-| schoolyard | bat | +1.78 | +0.71 | +0.02 | +18 | -0.67 | +0.06 | +1.58 | -0.20 |
-| yard | dart | -11.03 | -5.55 | -0.45 | -113 | +4.92 | -2.20 | -23.10 | +0.78 |
-| yard | glide | -10.23 | -2.05 | -0.29 | -103 | +0.61 | -0.20 | -5.61 | +0.01 |
-| yard | jet | -0.40 | -0.07 | -0.04 | -4 | -0.01 | -0.09 | -0.29 | +0.00 |
+| schoolyard | squid | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| schoolyard | hawk | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| schoolyard | bat | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| yard | dart | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| yard | glide | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| yard | jet | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
 | yard | lock | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
-| yard | squid | -31.99 | -6.50 | -3.87 | -640 | +0.68 | -0.11 | -29.65 | -0.16 |
-| yard | hawk | +1.66 | -1.08 | -0.05 | +16 | +0.58 | -1.06 | -4.59 | +0.23 |
-| yard | bat | +0.19 | +1.00 | +0.03 | +3 | -0.98 | +1.01 | +4.93 | -0.25 |
-| gym | dart | -0.86 | -3.97 | -0.20 | -9 | -0.24 | -1.27 | -9.58 | +0.97 |
-| gym | glide | -2.64 | -0.68 | -0.03 | -26 | -0.13 | +0.08 | -1.03 | +0.05 |
-| gym | jet | -5.38 | -0.86 | -0.02 | -53 | +1.30 | -0.11 | +0.29 | +0.08 |
+| yard | squid | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| yard | hawk | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| yard | bat | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| gym | dart | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| gym | glide | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| gym | jet | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
 | gym | lock | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
-| gym | squid | -1.78 | -0.49 | -0.02 | -18 | -0.15 | +0.06 | -0.60 | +0.03 |
-| gym | hawk | +0.86 | -0.23 | -0.03 | +8 | -0.07 | +0.30 | +0.04 | +0.18 |
-| gym | bat | +3.52 | +0.73 | +0.02 | +35 | -0.50 | -0.14 | -0.86 | -0.13 |
+| gym | squid | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| gym | hawk | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
+| gym | bat | +0.00 | +0.00 | +0.00 | +0 | +0.00 | +0.00 | +0.00 | +0.00 |
 
 ### 投擲条件スイープ 1位回数差分（全75組合せ）
 | preset | prev_dist_1st | curr_dist_1st | Δdist_1st | prev_score_1st | curr_score_1st | Δscore_1st | prev_time_1st | curr_time_1st | Δtime_1st |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| dart | 10 | 0 | -10 | 10 | 0 | -10 | 12 | 0 | -12 |
-| glide | 23 | 24 | +1 | 23 | 24 | +1 | 22 | 24 | +2 |
+| dart | 0 | 0 | +0 | 0 | 0 | +0 | 0 | 0 | +0 |
+| glide | 24 | 24 | +0 | 24 | 24 | +0 | 24 | 24 | +0 |
 | jet | 1 | 1 | +0 | 1 | 1 | +0 | 0 | 0 | +0 |
-| lock | 10 | 9 | -1 | 10 | 10 | +0 | 6 | 4 | -2 |
-| squid | 30 | 38 | +8 | 30 | 40 | +10 | 35 | 47 | +12 |
-| hawk | 1 | 3 | +2 | 1 | 5 | +4 | 0 | 0 | +0 |
-| bat | 0 | 0 | +0 | 0 | 1 | +1 | 0 | 0 | +0 |
+| lock | 9 | 9 | +0 | 10 | 10 | +0 | 4 | 4 | +0 |
+| squid | 38 | 38 | +0 | 40 | 40 | +0 | 47 | 47 | +0 |
+| hawk | 3 | 3 | +0 | 5 | 5 | +0 | 0 | 0 | +0 |
+| bat | 0 | 0 | +0 | 1 | 1 | +0 | 0 | 0 | +0 |
 
 ## 画面スクリーンショット
 - stage: schoolyard / viewport: 960x540 / gfx: low
@@ -129,24 +127,24 @@
 ### 折り紙フェーズ
 | label | recipe | 画面 |
 | --- | --- | --- |
-| origami-dart | point-2-narrow-dihedral | ![origami-dart](./assets/2026-12-13-c03a7f9/origami-dart.jpg) |
-| origami-custom | flat-3-medium-winglet | ![origami-custom](./assets/2026-12-13-c03a7f9/origami-custom.jpg) |
+| origami-dart | point-2-narrow-dihedral | ![origami-dart](./assets/2026-12-26-c15950c/origami-dart.jpg) |
+| origami-custom | flat-3-medium-winglet | ![origami-custom](./assets/2026-12-26-c15950c/origami-custom.jpg) |
 
 | preset | 見た目（構え） | 飛行中（schoolyard） | 飛行スナップショット |
 | --- | --- | --- | --- |
-| dart | ![dart aim](./assets/2026-12-13-c03a7f9/aim-dart.jpg) | ![dart flight](./assets/2026-12-13-c03a7f9/flight-dart.jpg) | t=2.1s / alt=8.53m / v=5.81m/s |
-| glide | ![glide aim](./assets/2026-12-13-c03a7f9/aim-glide.jpg) | ![glide flight](./assets/2026-12-13-c03a7f9/flight-glide.jpg) | t=2.1s / alt=8.15m / v=6.2m/s |
-| jet | ![jet aim](./assets/2026-12-13-c03a7f9/aim-jet.jpg) | ![jet flight](./assets/2026-12-13-c03a7f9/flight-jet.jpg) | t=2.1s / alt=8.61m / v=5.95m/s |
-| lock | ![lock aim](./assets/2026-12-13-c03a7f9/aim-lock.jpg) | ![lock flight](./assets/2026-12-13-c03a7f9/flight-lock.jpg) | t=2.1s / alt=8.3m / v=5.96m/s |
-| squid | ![squid aim](./assets/2026-12-13-c03a7f9/aim-squid.jpg) | ![squid flight](./assets/2026-12-13-c03a7f9/flight-squid.jpg) | t=2.1s / alt=8.39m / v=5.65m/s |
-| hawk | ![hawk aim](./assets/2026-12-13-c03a7f9/aim-hawk.jpg) | ![hawk flight](./assets/2026-12-13-c03a7f9/flight-hawk.jpg) | t=2.1s / alt=8.12m / v=6.37m/s |
-| bat | ![bat aim](./assets/2026-12-13-c03a7f9/aim-bat.jpg) | ![bat flight](./assets/2026-12-13-c03a7f9/flight-bat.jpg) | t=2.1s / alt=8.15m / v=6.05m/s |
+| dart | ![dart aim](./assets/2026-12-26-c15950c/aim-dart.jpg) | ![dart flight](./assets/2026-12-26-c15950c/flight-dart.jpg) | t=2.1s / alt=8.53m / v=5.81m/s |
+| glide | ![glide aim](./assets/2026-12-26-c15950c/aim-glide.jpg) | ![glide flight](./assets/2026-12-26-c15950c/flight-glide.jpg) | t=2.1s / alt=8.15m / v=6.2m/s |
+| jet | ![jet aim](./assets/2026-12-26-c15950c/aim-jet.jpg) | ![jet flight](./assets/2026-12-26-c15950c/flight-jet.jpg) | t=2.1s / alt=8.61m / v=5.95m/s |
+| lock | ![lock aim](./assets/2026-12-26-c15950c/aim-lock.jpg) | ![lock flight](./assets/2026-12-26-c15950c/flight-lock.jpg) | t=2.1s / alt=8.3m / v=5.96m/s |
+| squid | ![squid aim](./assets/2026-12-26-c15950c/aim-squid.jpg) | ![squid flight](./assets/2026-12-26-c15950c/flight-squid.jpg) | t=2.1s / alt=8.39m / v=5.65m/s |
+| hawk | ![hawk aim](./assets/2026-12-26-c15950c/aim-hawk.jpg) | ![hawk flight](./assets/2026-12-26-c15950c/flight-hawk.jpg) | t=2.1s / alt=8.12m / v=6.37m/s |
+| bat | ![bat aim](./assets/2026-12-26-c15950c/aim-bat.jpg) | ![bat flight](./assets/2026-12-26-c15950c/flight-bat.jpg) | t=2.1s / alt=8.15m / v=6.05m/s |
 
 ## smoke
-- command: `node scripts/build-win.mjs --bundle-only && node scripts/smoke.mjs --timing-out reports\assets\2026-12-13-c03a7f9\_smoke.json`
-- started_at: 2026-12-13 13:47:27 JST
-- finished_at: 2026-12-13 13:48:31 JST
-- duration_ms: 64343.8
+- command: `node scripts/build-win.mjs --bundle-only && node scripts/smoke.mjs --timing-out reports/assets/2026-12-26-c15950c/_smoke.json`
+- started_at: 2026-12-26 14:24:39 JST
+- finished_at: 2026-12-26 14:25:39 JST
+- duration_ms: 60099.5
 - exit_code: 0
 
 ### stdout
@@ -156,25 +154,25 @@
 > paper-glider@0.1.0 build
 > tsc --noEmit && vite build
 
-[36mvite v5.4.21 [32mbuilding for production...[36m[39m
+vite v5.4.21 building for production...
 transforming...
-[32m✓[39m 37 modules transformed.
+✓ 42 modules transformed.
 rendering chunks...
 computing gzip size...
-[2mdist/web/[22m[32mindex.html                [39m[1m[2m 17.17 kB[22m[1m[22m[2m │ gzip:   4.50 kB[22m
-[2mdist/web/[22m[36massets/index-CaviPOj2.js  [39m[1m[2m679.01 kB[22m[1m[22m[2m │ gzip: 180.17 kB[22m
-[32m✓ built in 1.44s[39m
+dist/web/index.html                 17.43 kB │ gzip:   4.60 kB
+dist/web/assets/index-CNd_NWuI.js  721.14 kB │ gzip: 194.76 kB
+✓ built in 1.31s
 [2/4] Generating inline bundle.html & procedural app.ico...
- -> C:\Engineering\ShortGames\PAPER GLIDER\desktop\bundle.html (bundle-only mode, skipping dotnet)
-SMOKE TIMING (fast): {"browser_launch_ms":1034.6,"page_load_ms":1609,"origami_phase_ms":8000.7,"air_view_ms":4776.9,"throw_1_ms":5784.6,"again_btn_ms":1802.3,"throw_2_ms":4281.5,"space_retry_ms":1589.5,"throw_3_ms":4377,"share_ms":2115.2,"gif_ms":16385.8,"replay_url_ms":6572.9,"browser_close_ms":202.5} total=58532.7ms
+ -> /home/user/paper-glider/desktop/bundle.html (bundle-only mode, skipping dotnet)
+SMOKE TIMING (fast): {"browser_launch_ms":433.4,"page_load_ms":3620.7,"origami_phase_ms":9612.2,"air_view_ms":4338.5,"throw_1_ms":5326.6,"again_btn_ms":1575.2,"throw_2_ms":4077,"space_retry_ms":1635.4,"throw_3_ms":4064.6,"share_ms":1806.4,"gif_ms":13475.8,"replay_url_ms":6426.4,"browser_close_ms":68.4} total=56461ms
 SMOKE OK: score 541, distance 48.2m
 ```
 
 ## measure
-- command: `node scripts/measure.mjs --json-out reports\assets\2026-12-13-c03a7f9\_measure.json`
-- started_at: 2026-12-13 13:48:31 JST
-- finished_at: 2026-12-13 14:01:12 JST
-- duration_ms: 761221.9
+- command: `node scripts/measure.mjs --json-out reports/assets/2026-12-26-c15950c/_measure.json`
+- started_at: 2026-12-26 14:25:39 JST
+- finished_at: 2026-12-26 14:38:03 JST
+- duration_ms: 743924.0
 - exit_code: 0
 
 ### 測定条件（標準条件）
@@ -198,27 +196,27 @@ SMOKE OK: score 541, distance 48.2m
 ### ステージ × 機体 飛行測定結果（基本）
 | stage | preset | distance_m | max_alt_m | flight_time_s | thermal_combo | score | end_reason | end_x_m | end_y_m | end_z_m | max_flex_deg | plastic_flex_deg | max_twist_deg | peak_moment_mNm | sim_wall_ms |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| schoolyard | dart | 47.53 | 10.64 | 8.87 | 0 | 528 | ground | 48.05 | 0.02 | -2.80 | 0.63 | 0.00 | 0.06 | 8.140 | 250842.3 |
-| schoolyard | glide | 56.62 | 10.85 | 11.66 | 0 | 620 | ground | 57.19 | 0.03 | -1.76 | 9.72 | 1.75 | 0.90 | 12.410 | 279577.0 |
-| schoolyard | jet | 33.50 | 10.62 | 5.35 | 0 | 388 | ground | 34.10 | 0.06 | -0.32 | 0.58 | 0.00 | 0.23 | 7.073 | 184566.5 |
-| schoolyard | lock | 51.01 | 10.78 | 10.39 | 0 | 564 | ground | 51.28 | 0.02 | -5.81 | 1.58 | 0.00 | 0.07 | 10.486 | 269642.4 |
-| schoolyard | squid | 50.90 | 10.88 | 11.36 | 0 | 563 | ground | 51.49 | 0.03 | -1.10 | 4.45 | 0.00 | 0.12 | 12.120 | 277604.1 |
-| schoolyard | hawk | 53.05 | 10.81 | 10.49 | 0 | 585 | ground | 53.27 | 0.03 | -6.37 | 4.83 | 0.00 | 0.15 | 10.687 | 270429.7 |
-| schoolyard | bat | 45.15 | 10.70 | 8.93 | 0 | 505 | ground | 45.11 | 0.02 | -7.59 | 1.58 | 0.00 | 0.07 | 10.448 | 251235.5 |
-| yard | dart | 19.54 | 3.77 | 3.32 | 0 | 214 | ground | 46.20 | 0.05 | 6.38 | 0.64 | 0.00 | 0.17 | 8.203 | 87377.1 |
-| yard | glide | 45.16 | 3.80 | 8.91 | 0 | 471 | ground | 69.68 | 0.02 | -4.78 | 10.32 | 1.97 | 0.91 | 12.268 | 127591.8 |
-| yard | jet | 19.91 | 3.76 | 3.24 | 0 | 218 | ground | 46.60 | 0.07 | 6.51 | 0.59 | 0.00 | 0.22 | 7.198 | 86587.6 |
-| yard | lock | 30.78 | 3.75 | 7.02 | 0 | 327 | ground | 50.26 | 0.02 | -10.16 | 1.62 | 0.00 | 0.05 | 10.195 | 117381.5 |
-| yard | squid | 72.10 | 4.88 | 17.20 | 0 | 745 | ground | 77.99 | 0.03 | -40.97 | 4.70 | 0.00 | 0.03 | 11.745 | 145817.0 |
-| yard | hawk | 31.22 | 3.76 | 6.94 | 0 | 331 | ground | 51.45 | 0.02 | -9.42 | 5.05 | 0.00 | 0.12 | 10.748 | 116975.7 |
-| yard | bat | 23.02 | 3.66 | 5.19 | 0 | 249 | ground | 46.21 | 0.04 | -2.69 | 1.62 | 0.00 | 0.06 | 10.189 | 104760.8 |
-| gym | dart | 61.17 | 13.98 | 11.41 | 0 | 682 | ground | 230.56 | 0.02 | 1.53 | 0.63 | 0.00 | 0.07 | 8.137 | 237037.2 |
-| gym | glide | 88.90 | 14.17 | 17.43 | 0 | 960 | ground | 256.94 | 0.03 | 15.52 | 9.94 | 1.84 | 0.91 | 12.470 | 273291.2 |
-| gym | jet | 40.68 | 13.95 | 6.40 | 0 | 477 | ground | 210.03 | 0.06 | -2.15 | 0.59 | 0.00 | 0.25 | 7.090 | 167393.0 |
-| gym | lock | 57.40 | 14.11 | 12.80 | 0 | 645 | ground | 226.20 | 0.02 | -8.25 | 1.60 | 0.00 | 0.05 | 10.384 | 250223.9 |
-| gym | squid | 82.32 | 14.18 | 17.70 | 0 | 894 | ground | 250.78 | 0.03 | 12.44 | 4.54 | 0.00 | 0.08 | 12.018 | 273797.2 |
-| gym | hawk | 58.97 | 14.15 | 13.13 | 0 | 660 | ground | 227.41 | 0.03 | -10.63 | 4.90 | 0.00 | 0.13 | 10.624 | 253208.6 |
-| gym | bat | 43.69 | 14.00 | 10.83 | 0 | 507 | ground | 204.92 | 0.02 | -25.45 | 1.60 | 0.00 | 0.05 | 10.244 | 230428.3 |
+| schoolyard | dart | 47.53 | 10.64 | 8.87 | 0 | 528 | ground | 48.05 | 0.02 | -2.80 | 0.63 | 0.00 | 0.06 | 8.140 | 263255.8 |
+| schoolyard | glide | 56.62 | 10.85 | 11.66 | 0 | 620 | ground | 57.19 | 0.03 | -1.76 | 9.72 | 1.75 | 0.90 | 12.410 | 293568.5 |
+| schoolyard | jet | 33.50 | 10.62 | 5.35 | 0 | 388 | ground | 34.10 | 0.06 | -0.32 | 0.58 | 0.00 | 0.23 | 7.073 | 190846.1 |
+| schoolyard | lock | 51.01 | 10.78 | 10.39 | 0 | 564 | ground | 51.28 | 0.02 | -5.81 | 1.58 | 0.00 | 0.07 | 10.486 | 282688.5 |
+| schoolyard | squid | 50.90 | 10.88 | 11.36 | 0 | 563 | ground | 51.49 | 0.03 | -1.10 | 4.45 | 0.00 | 0.12 | 12.120 | 291596.0 |
+| schoolyard | hawk | 53.05 | 10.81 | 10.49 | 0 | 585 | ground | 53.27 | 0.03 | -6.37 | 4.83 | 0.00 | 0.15 | 10.687 | 283932.7 |
+| schoolyard | bat | 45.15 | 10.70 | 8.93 | 0 | 505 | ground | 45.11 | 0.02 | -7.59 | 1.58 | 0.00 | 0.07 | 10.448 | 263696.0 |
+| yard | dart | 19.54 | 3.77 | 3.32 | 0 | 214 | ground | 46.20 | 0.05 | 6.38 | 0.64 | 0.00 | 0.17 | 8.203 | 81545.8 |
+| yard | glide | 45.16 | 3.80 | 8.91 | 0 | 471 | ground | 69.68 | 0.02 | -4.78 | 10.32 | 1.97 | 0.91 | 12.268 | 119883.7 |
+| yard | jet | 19.91 | 3.76 | 3.24 | 0 | 218 | ground | 46.60 | 0.07 | 6.51 | 0.59 | 0.00 | 0.22 | 7.198 | 80888.2 |
+| yard | lock | 30.78 | 3.75 | 7.02 | 0 | 327 | ground | 50.26 | 0.02 | -10.16 | 1.62 | 0.00 | 0.05 | 10.195 | 109770.8 |
+| yard | squid | 72.10 | 4.88 | 17.20 | 0 | 745 | ground | 77.99 | 0.03 | -40.97 | 4.70 | 0.00 | 0.03 | 11.745 | 137282.3 |
+| yard | hawk | 31.22 | 3.76 | 6.94 | 0 | 331 | ground | 51.45 | 0.02 | -9.42 | 5.05 | 0.00 | 0.12 | 10.748 | 109345.2 |
+| yard | bat | 23.02 | 3.66 | 5.19 | 0 | 249 | ground | 46.21 | 0.04 | -2.69 | 1.62 | 0.00 | 0.06 | 10.189 | 97662.9 |
+| gym | dart | 61.17 | 13.98 | 11.41 | 0 | 682 | ground | 230.56 | 0.02 | 1.53 | 0.63 | 0.00 | 0.07 | 8.137 | 220263.5 |
+| gym | glide | 88.90 | 14.17 | 17.43 | 0 | 960 | ground | 256.94 | 0.03 | 15.52 | 9.94 | 1.84 | 0.91 | 12.470 | 258678.0 |
+| gym | jet | 40.68 | 13.95 | 6.40 | 0 | 477 | ground | 210.03 | 0.06 | -2.15 | 0.59 | 0.00 | 0.25 | 7.090 | 150960.8 |
+| gym | lock | 57.40 | 14.11 | 12.80 | 0 | 645 | ground | 226.20 | 0.02 | -8.25 | 1.60 | 0.00 | 0.05 | 10.384 | 233791.7 |
+| gym | squid | 82.32 | 14.18 | 17.70 | 0 | 894 | ground | 250.78 | 0.03 | 12.44 | 4.54 | 0.00 | 0.08 | 12.018 | 259181.2 |
+| gym | hawk | 58.97 | 14.15 | 13.13 | 0 | 660 | ground | 227.41 | 0.03 | -10.63 | 4.90 | 0.00 | 0.13 | 10.624 | 237168.9 |
+| gym | bat | 43.69 | 14.00 | 10.83 | 0 | 507 | ground | 204.92 | 0.02 | -25.45 | 1.60 | 0.00 | 0.05 | 10.244 | 214196.8 |
 
 ### ステージ × 機体 安定性・速度変化
 | stage | preset | pitch_std_deg | roll_std_deg | max_abs_roll_deg | max_lat_m | v_start_ms | v_q25_ms | v_q50_ms | v_q75_ms | v_end_ms | v_min_ms | v_max_ms | v_avg_ms |
@@ -1094,13 +1092,13 @@ SMOKE OK: score 541, distance 48.2m
 | 1.0 | 55.0deg | bat | 0.83 | 2.69 | 242 | 1 | 4.49 | 0.00 | 0.47 | obstacle |
 
 ## visual
-- command: `node scripts/visual.mjs --out-dir reports\assets\2026-12-13-c03a7f9 --json-out reports\assets\2026-12-13-c03a7f9\_visual.json`
-- started_at: 2026-12-13 14:01:12 JST
-- finished_at: 2026-12-13 14:01:37 JST
-- duration_ms: 24918.8
+- command: `node scripts/visual.mjs --out-dir reports/assets/2026-12-26-c15950c --json-out reports/assets/2026-12-26-c15950c/_visual.json`
+- started_at: 2026-12-26 14:38:03 JST
+- finished_at: 2026-12-26 14:38:30 JST
+- duration_ms: 26904.5
 - exit_code: 0
 
 ### stdout
 ```text
-VISUAL OK: 7 presets captured, aim=9.8fps (102.08ms), flight=13.17fps (75.92ms)
+VISUAL OK: 7 presets captured, aim=12.56fps (79.63ms), flight=14.14fps (70.74ms)
 ```
