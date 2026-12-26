@@ -72,7 +72,7 @@ const GROUND_COLOR = /* glsl */ `
     // 向きと大きさを変えた 2 枚を混ぜて、同じ模様の繰り返しを見えなくする。
     // 土と草の境目では 2 枚目をもう一方の素材にして、なだらかにつなぐ
     bool seam = !road && !walk && grassK > 0.02 && grassK < 0.98;
-    vec3 g2nd = texture(gTiles, vec3(mat2(0.8, 0.6, -0.6, 0.8) * gp * 0.127, seam ? 1.0 - gLayer : gLayer)).rgb;
+    vec3 g2nd = texture(gTiles, vec3(mat2(0.8, 0.6, -0.6, 0.8) * gp * 0.271, seam ? 1.0 - gLayer : gLayer)).rgb;
     gcol = mix(gcol, g2nd * g2nd, seam ? (grass ? 1.0 - grassK : grassK) : 0.25 + 0.4 * nMid.a);
   #endif
   if (walk && !road) {

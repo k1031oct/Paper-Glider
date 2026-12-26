@@ -65,7 +65,7 @@ const TILE_FRAG = /* glsl */ `
     c *= 0.82 + 0.36 * d;
     c *= 0.86 + 0.28 * grit;
     float h = 0.35 * m + 0.25 * d + 0.06 * grit;
-    vec2 p1 = pebbles(uv * 44.0, 44.0, 0.16), p2 = pebbles(uv * 96.0, 96.0, 0.4);
+    vec2 p1 = pebbles(uv * 64.0, 64.0, 0.12), p2 = pebbles(uv * 130.0, 130.0, 0.4);
     vec3 stone1 = mix(vec3(0.30, 0.26, 0.21), vec3(0.62, 0.56, 0.47), p1.y);
     vec3 stone2 = mix(vec3(0.24, 0.19, 0.14), vec3(0.66, 0.58, 0.46), p2.y);
     c = mix(c, stone2, smoothstep(0.0, 0.4, p2.x) * 0.75);
